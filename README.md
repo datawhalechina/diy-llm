@@ -170,7 +170,7 @@ diy-llm/
 ## 🔗 相关链接
 
 - **仓库地址**：https://github.com/datawhalechina/diy-llm
-- **在线阅读地址**：https://datawhalechina.github.io/diy-llm/（[English](https://datawhalechina.github.io/diy-llm/en/)）
+- **在线阅读地址**：https://datawhalechina.github.io/diy-llm/
 - **课程讲义 PDF**：https://github.com/datawhalechina/diy-llm/releases/latest/
 - **原版课程主页（当前版 · Spring 2026）**：https://cs336.stanford.edu/
 - **原版课程主页（归档 · Spring 2025，本项目最初基于的版本）**：https://cs336.stanford.edu/spring2025/
