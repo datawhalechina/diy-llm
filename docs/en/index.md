@@ -126,7 +126,7 @@ diy-llm/
 ## Links
 
 - **Repository**: https://github.com/datawhalechina/diy-llm
-- **Read online**: https://datawhalechina.github.io/diy-llm/en/ ([简体中文](https://datawhalechina.github.io/diy-llm/))
+- **Read online**: https://datawhalechina.github.io/diy-llm/en/
 - **Course notes PDF**: https://github.com/datawhalechina/diy-llm/releases/latest/
 - **Original course website (current · Spring 2026)**: https://cs336.stanford.edu/
 - **Original course website (archive · Spring 2025, the edition this project was first based on)**: https://cs336.stanford.edu/spring2025/
