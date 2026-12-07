@@ -762,7 +762,7 @@ LLaDA 2.0 并非从零训起，而是通过 **Warmup–Stable–Decay（WSD）�
   <p><em>图 14. 推测级联与推测解码对比示意（来源：Google Research 博客）</em></p>
 </div>
 
-*动画演示：GSM8K 算术题（玛丽一共有 30 只羊，每天从其中一半取 1 公斤牛奶、从另一半取 2 公斤牛奶，每天共收集多少牛奶？）中，草稿 token 以黄色显示、已验证 token 以红色显示；推测级联得出正确答案且速度更快。*
+*说明：上方静态首帧仅展示结构对比框架；完整动画演示见 [Google Research 博客](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)（原文以 GSM8K 算术题“玛丽共有 30 只羊，每天从其中一半取 1 公斤牛奶、从另一半取 2 公斤牛奶，每天共收集多少牛奶？”为例，草稿 token 以黄色高亮、已验证 token 以红色高亮，展示推测级联在给出正确答案的同时明显提速）。*
 
 <div align="center">
   <img src="./images/10-15-不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（ gamma=1 ）.png" alt="不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（采样温度 T=1）" width="800">
@@ -793,7 +793,7 @@ LLaDA 2.0 并非从零训起，而是通过 **Warmup–Stable–Decay（WSD）�
 
 > **量化直觉：为何小模型单 token 生成远快于大模型？**
 >
-> 每生成 1 个 token 都必须完整穿过全部 Transformer 层并搬运权重与 KV Cache。以一个 25 层、隐藏维度 $d=128$、16 头（单头维度 $d_h=8$）、FP8（1 Byte）的简化模型为例，仅每层隐藏状态读写即占：
+> 每生成 1 个 token 都必须完整穿过全部 Transformer 层并搬运权重与 KV Cache。以一个 25 层、隐藏维度 $d=128$、16 头（单头维度 $d_h=8$）、FP8（1 Byte）的简化模型为例，仅 25 层各 1 份隐藏状态向量的总规模即达：
 >
 > $$\text{Activation} = 25 \times 128 \times 1 = 3200\text{ Bytes}\;(3.2\text{ KB})$$
 >
