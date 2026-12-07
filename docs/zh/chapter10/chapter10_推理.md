@@ -18,7 +18,7 @@
 - 如何评价一个 LLM 的推理性能，其中TTFT、首 token 之后的 token 间延迟和 Throughput 分别衡量什么，它们之间为什么不能简单地相互替代？
 - 训练阶段与推理阶段在输入来源、并行方式、显存占用和性能瓶颈上有什么差异？为什么训练可以并行处理整段序列，而自回归推理通常必须逐 token 生成？
 - 为什么推理要区分 Prefill 和 Decode？KV Cache 解决了什么重复计算问题，又为什么会成为长上下文 Decode 的显存和带宽负担？
-- 如何用 FLOPs、HBM 数据传输量和算术强度判断一个推理阶段更可能是 compute-bound 还是 memory-bound？为什么增大 batch size、采用 GQA/MQA、量化能够改善推理效率？
+- 如何用 FLOPs、HBM 数据传输量和算术强度判断一个推理阶段更可能是 compute-bound 还是 memory-bound？为什么增大 batch size（如 Continuous Batching）、采用 GQA/MQA 以及压缩输入或降低访存字节数能够改善推理效率？
 - 当前推理优化技术分别改变了哪一类瓶颈？SSM、扩散模型、推测解码以及 MTP 在并行性、上下文一致性、KV Cache、延迟和吞吐量之间作出了什么取舍？
 
 
@@ -130,7 +130,7 @@ Step 4:     y4 = f(x1, y1, y2, y3)
 
   - TTFT（Time To First Token）：用户发出请求到看到第一个 token 的时间，主要受请求排队和 Prefill 计算影响。
   - ITL（Inter-Token Latency）：首 token 之后相邻输出 token 的平均间隔，更直接反映 Decode 阶段的流式输出速度。
-  - E2E Latency：从请求到达到最终 token 输出完毕的总时间，可近似理解为排队时间、TTFT 和后续 token 生成时间的总和。
+  - E2E Latency：从请求到达到最终 token 输出完毕的总时间，可近似理解为 TTFT（已包含排队与 Prefill 时间）和后续所有输出 token 的 Decode 生成时间之和（即 $\text{TTFT} + (N_{\text{out}} - 1) \times \text{ITL}$）。
   - Throughput：系统单位时间内处理或生成的 token 数量，通常用于衡量多请求服务的整体效率。
 
 > 需要注意的是，**高吞吐量并不等于低延迟**。在大规模推理系统中，系统总体吞吐量可以很高即每秒产出大量token，但个别对话请求的响应时间仍可能很长——原因包括上下文特别长、为该请求分配的计算资源较少、或请求在调度队列中等待等。`吞吐量`衡量的是系统层面的总体效率，而`延迟`关注的是单个用户或单次对话请求的体验，因为用户直接感受到的是其带来的等待。
@@ -151,17 +151,17 @@ Step 4:     y4 = f(x1, y1, y2, y3)
   <p><em>图 3. 自回归Transformer推理</em></p>
 </div>
 
-- **预填充（Prefill）阶段**，模型一次性处理用户输入的所有prompt token，并在每一层、每个注意力头中计算出这些token的Key与Value，记为 $K, V$ 。这些向量随后会被保存进**KV Cache**的结构中。保存KV的目的很简单——后续每生成一个新token时，我们只需要对这个新token做一次线性投影得到Query（Q），再让Q去与已经缓存好的所有K做点积，并用已有的V做加权求和即可。这样就不需要反复对旧token重新做线性映射与矩阵乘法，从而避免了大量重复计算。
+- **预填充（Prefill）阶段**，模型一次性处理用户输入的所有prompt token，并在每一层、每个注意力头中计算出这些token的Key与Value，记为 $K, V$ 。这些向量随后会被保存进**KV Cache**的结构中。保存 KV 的目的很简单——后续每生成一步时，模型只需对当前新输入的单个 token 在各层计算其 Query、Key 和 Value（$Q_t, K_t, V_t$），将新的 $(K_t, V_t)$ 追加进本层 KV Cache，再让 $Q_t$ 与包含自身在内的全部缓存 $(K_{1:t}, V_{1:t})$ 做点积与加权求和即可。这样就不需要反复对旧 token 重新做线性映射与矩阵乘法，从而避免了大量重复计算。
 
-- **生成（Decode）阶段**，模型用上一步得到的新token embedding生成它的Query，执行
+- **生成（Decode）阶段**，模型将上一步生成的新 token 映射为 embedding，逐层计算其 $(Q_t, K_t, V_t)$ 并先将 $(K_t, V_t)$ 追加到本层 KV Cache 中，随后与包含当前 token 在内的完整缓存 $K = K_{1:t}, V = V_{1:t}$ 执行：
 
 $$
-\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{QK^{\top}}{\sqrt{d_k}}\right)V
+\text{Attention}(Q_t, K, V) = \text{softmax}\left(\frac{Q_t K^{\top}}{\sqrt{d_k}}\right)V
 $$
 
-其中 $(K,V)$ 全部来自KV Cache，得到的输出logits是模型对**词汇表中每个token的未归一化分数**，其经过softmax归一化后就是词汇表的概率分布，用于采样生成下一个token。然后把这个新token在各层的新 $(K,V)$ 继续追加到缓存中，循环直到终止符或达到最大长度。
+注意力输出（上下文隐状态向量）再经输出投影 $W_O$、残差连接与 FFN 传入下一层；经过全部 Transformer 层与最终 LM Head 线性投影后，才得到维度为词表大小的未归一化分数 **logits**（模型对**词汇表中每个 token 的未归一化分数**），其经 softmax 归一化后即为词表概率分布，用于采样生成下一个 token。如此循环，直到生成终止符或达到最大长度。
 
-> KV Cache会占用显存，其规模大致与`token数 × 层数 × 注意力头数 × 隐藏层维度`成正比。
+> KV Cache 会占用显存，其总字节数等于 `2 × 批大小(B) × 层数(L) × 序列长度(S) × KV头数(H_kv) × 单头维度(d_h) × 单元素字节数`（乘 2 是因为 Key 和 Value 各存一份；标准 MHA 下 $H_{\text{kv}} \cdot d_h = D$ 恰好等于隐藏层维度，GQA/MQA 下 $H_{\text{kv}} < H$，缓存规模更小）。
 
 需要注意——**KV Cache适用于自回归的推理模式**，因为在自回归设置中过去的token一旦计算完成就不会被未来token改变，故其对应的 $(K,V)$ 可以复用。
 
@@ -180,103 +180,110 @@ $$
 **LLM自回归方式推理简易代码实现**
 ```python
 import numpy as np
+
 # 词表
 vocab = ["I", "love", "deep", "learning", "<EOS>"]
 token2id = {w: i for i, w in enumerate(vocab)}
 id2token = {i: w for i, w in enumerate(vocab)}
 vocab_size = len(vocab)
 
-# embedding维度
+# embedding 维度
 d_model = 8
 np.random.seed(42)
 E = np.random.randn(vocab_size, d_model)
 
-# 每个token对下一个token的概率分布（行：当前token，列：下一个token）
-manual_logits = np.array([
+# 为便于演示，手工构造词表转移目标并用伪逆生成玩具输出头 W_lm（非真实训练权重）
+toy_targets = np.array([
     [0.0, 3.0, 0.0, 0.0, 0.0],   # I -> love
-    [0.0, 0.0, 0.0, 3.0, 0.0],   # love -> learning
-    [0.0, 3.0, 0.0, 0.0, 0.0],   # deep -> love
+    [0.0, 0.0, 3.0, 0.0, 0.0],   # love -> deep
+    [0.0, 0.0, 0.0, 3.0, 0.0],   # deep -> learning
     [0.0, 0.0, 0.0, 0.0, 3.0],   # learning -> <EOS>
-    [0.0, 0.0, 0.0, 0.0, 0.0],   # <EOS> -> nothing
+    [0.0, 0.0, 0.0, 0.0, 0.0],   # <EOS> -> stop
 ])
+W_lm = np.linalg.pinv(E) @ toy_targets
 
-# softmax
 def softmax(x):
     e = np.exp(x - np.max(x))
     return e / e.sum()
 
-# KV Cache + 可控生成
-def generate_kv_readable(prefix, max_len=10, min_len=3):
+# Prefill + Decode（KV Cache 演示）
+def generate_kv_readable(prefix, max_new_tokens=10):
     print(f"输入前缀: {prefix}")
     ids = [token2id[w] for w in prefix]
 
-    K_cache = np.zeros((0, d_model))
-    V_cache = np.zeros((0, d_model))
+    # 1. Prefill 阶段：一次性将全部前缀 token 写入 KV Cache
+    X_prefill = E[ids]           # 形状: (len(prefix), d_model)
+    K_cache = X_prefill.copy()   # 简化假设: Q = K = V = embedding
+    V_cache = X_prefill.copy()
 
-    for step in range(max_len):
-        last_id = ids[-1]
-        x = E[last_id]
+    # 使用前缀最后一个 token 的 Q 对完整前缀 KV Cache 做注意力计算
+    x_last = X_prefill[-1]
+    q = x_last
+    att_scores = (K_cache @ q) / np.sqrt(d_model)
+    att_weights = softmax(att_scores)
+    context = att_weights @ V_cache
 
-        # Q, K, V
-        q = x @ np.eye(d_model)  # 简化: Q=K=V=embedding
-        k = x
-        v = x
+    # 残差融合注意力上下文后，经演示用 LM Head 输出词表 logits
+    logits = (x_last + 0.2 * context) @ W_lm
+    probs = softmax(logits)
+    next_id = int(np.argmax(probs))
+    next_token = id2token[next_id]
+    print(f"[Prefill] KV Cache 长度={len(K_cache)} → 预测: {next_token} (p={probs[next_id]:.2f})")
+    print(f"  Attention 权重: {np.round(att_weights, 2)}")
+    ids.append(next_id)
 
-        # 更新KV Cache
+    # 2. Decode 阶段：每步仅计算新 token 的 Q/K/V，先追加至缓存再算注意力
+    for step in range(1, max_new_tokens):
+        if id2token[ids[-1]] == "<EOS>":
+            break
+        x = E[ids[-1]]
+        q = k = v = x
+
+        # 先将当前 token 的 (k, v) 追加到 KV Cache
         K_cache = np.vstack([K_cache, k])
         V_cache = np.vstack([V_cache, v])
 
-        # 注意力
-        att_scores = K_cache @ q
-        att_scores /= np.sqrt(d_model)
+        # 再用当前 q 与包含自身在内的完整 KV Cache 计算注意力
+        att_scores = (K_cache @ q) / np.sqrt(d_model)
         att_weights = softmax(att_scores)
         context = att_weights @ V_cache
 
-        # 使用手动logits + softmax
-        logits = manual_logits[last_id]
+        logits = (x + 0.2 * context) @ W_lm
         probs = softmax(logits)
-
-        # 用argmax确保可控生成
         next_id = int(np.argmax(probs))
         next_token = id2token[next_id]
-
-        print(f"第 {step+1} 步预测 → {next_token} (p={probs[next_id]:.2f})")
+        print(f"[Decode 第 {step} 步] KV Cache 长度={len(K_cache)} → 预测: {next_token} (p={probs[next_id]:.2f})")
         print(f"  Attention 权重: {np.round(att_weights, 2)}")
-
-        # 最小生成长度控制 <EOS>
-        if next_token == "<EOS>" and step+1 < min_len:
-            # 强制选择概率第二高的token
-            sorted_ids = np.argsort(probs)[::-1]
-            for sid in sorted_ids:
-                if sid != token2id["<EOS>"]:
-                    next_id = sid
-                    next_token = id2token[next_id]
-                    break
-
-        if next_token == "<EOS>":
-            ids.append(next_id)
-            break
         ids.append(next_id)
+
     print("\n最终生成序列:", " ".join(id2token[i] for i in ids))
 
-# 测试 
-generate_kv_readable(["I"])
+# 测试多 token 前缀
+generate_kv_readable(["I", "love"])
 ```
-输入
-["I", "love", "deep", "learning", "`<EOS>`"]，generate_kv_readable(["I", "deep"])
 
-输出
-最终生成序列: I deep love learning `<EOS>`
+运行输出：
+```text
+输入前缀: ['I', 'love']
+[Prefill] KV Cache 长度=2 → 预测: deep (p=0.90)
+  Attention 权重: [0.01 0.99]
+[Decode 第 1 步] KV Cache 长度=3 → 预测: learning (p=0.89)
+  Attention 权重: [0.01 0.15 0.85]
+[Decode 第 2 步] KV Cache 长度=4 → 预测: <EOS> (p=0.88)
+  Attention 权重: [0.1  0.13 0.04 0.74]
 
-**输出生成序列有问题不是KV Cache或代码逻辑本身的问题，而是随机采样 + 未训练参数矩阵造成的。**
+最终生成序列: I love deep learning <EOS>
+```
 
-目前主流的大语言模型推理体系采用的是decoder-only、基于自回归的Transformer。这种结构在推理过程中可以使用KV Cache来复用历史token的Key、Value，从而避免重复计算。但随着上下文变长，KV Cache会带来显著的显存与带宽开销，因此近年来出现了许多为改进长上下文推理效率或降低KV负担等问题的[Transformer变体比如GQA、MHA、MLA、稀疏注意力机制、DSA等](https://github.com/xuhu0115/CS336-Chinese-co-construction/blob/main/docs/chapter4/chapter4_%E7%AC%AC%E5%9B%9B%E7%AB%A0%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B%E6%9E%B6%E6%9E%84%E5%92%8C%E8%AE%AD%E7%BB%83%E7%9A%84%E6%8A%80%E6%9C%AF%E7%BB%86%E8%8A%82.md)。以及MINMAX研究的混合注意力机制对推理明显加速，其架构以一种结构化模式融合了线性注意力机制和Softmax注意力机制即在每7个采用线性注意力的Transnormer之后，插入一个使用Softmax注意力的Transformer模块，总共构成80层。
+> 说明：该玩具示例用手工构造的 `W_lm` 和确定性贪心解码（`argmax`）演示 Prefill 一次性写入前缀 KV、Decode 逐 token 追加缓存并与历史 KV 计算注意力的完整数据流；真实 LLM 则通过大规模训练学习多层注意力投影矩阵与 LM Head 权重。
 
-**MINMAX的线性注意力机制+局部注意力机制**
+目前主流的大语言模型推理体系采用的是decoder-only、基于自回归的Transformer。这种结构在推理过程中可以使用KV Cache来复用历史token的Key、Value，从而避免重复计算。但随着上下文变长，KV Cache会带来显著的显存与带宽开销，因此近年来出现了许多为改进长上下文推理效率或降低KV负担等问题的[Transformer变体比如MQA、GQA、MLA、稀疏注意力机制、DSA等](https://github.com/xuhu0115/CS336-Chinese-co-construction/blob/main/docs/chapter4/chapter4_%E7%AC%AC%E5%9B%9B%E7%AB%A0%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B%E6%9E%B6%E6%9E%84%E5%92%8C%E8%AE%AD%E7%BB%83%E7%9A%84%E6%8A%80%E6%9C%AF%E7%BB%86%E8%8A%82.md)。以及 MiniMax 团队提出的 MiniMax-01 混合注意力机制对推理明显加速，其架构以一种结构化模式融合了线性注意力机制（Lightning Attention）和全局 Softmax 注意力机制，即在每 7 个采用线性注意力的模块之后，插入一个使用 Softmax 注意力的 Transformer 模块，总共构成 80 层。
+
+**MiniMax-01 的线性注意力机制 + Softmax 注意力机制**
 
 <div align="center">
-  <img src="./images/10-4-MINMAX混合注意力机制.png" alt="MINMAX混合注意力机制" width="800">
-  <p><em>图 4. MINMAX混合注意力机制</em></p>
+  <img src="./images/10-4-MINMAX混合注意力机制.png" alt="MiniMax-01 混合注意力机制" width="800">
+  <p><em>图 4. MiniMax-01 混合注意力机制</em></p>
 </div>
 
 线性注意力机制通过将传统的点积Softmax注意力线性化，实现了在序列处理中的高效计算。在训练阶段，其复杂度为 $O(n d^2)$ ，并且在推理阶段可以通过递归更新累积项 $\sum K^\top V$ 来高效生成序列，这相比传统Softmax注意力在推理阶段仍然需要 $O(n^2 d)$ 的计算，显得尤为高效。
@@ -288,9 +295,9 @@ generate_kv_readable(["I"])
 
 在自回归生成场景中，我们希望模型在生成每个词时**只能看到前面已经生成的词**，不能“偷看”后面的词。如果直接使用 $\phi(Q) (\sum K^\top V)$ 的方法，相当于把整句话的所有词的关键信息一次性混在一起再去计算每个词的输出，这会导致模型在计算当前词时**意外看到未来的词信息**，违反了自回归规则。为了避免这种情况，需要在计算时**一步一步累加**：每生成一个词，就把当前词的`key、value`加到累加器里，下一步生成下一个词时只使用已经累加过的前缀信息。这样，每个词的输出都只依赖前面已经生成的词，而看不到未来。
 
-> 逐步累加的方法**不能像训练或全句并行那样一次性快速计算所有词**，必须按顺序一点一点生成，因此推理速度比全序列并行慢。但相比局部注意力机制，线性注意力仍然在推理阶段具有明显的计算优势，因为它在每一步的计算量是线性增长的，而非平方增长。
+> 逐步累加的方法**不能像训练或全句并行那样一次性快速计算所有词**，必须按顺序一点一点生成，因此推理速度比全序列并行慢。但相比标准 Softmax 注意力机制，线性注意力在长序列自回归推理阶段仍然具有明显的计算优势：随着序列长度 $n$ 增长，标准 Softmax 注意力（带 KV Cache）每步解码计算量按 $O(nd)$ 线性增长（整段序列累计 $O(n^2 d)$），而线性注意力通过递归更新固定大小的状态矩阵，每步计算量保持为与序列长度无关的常数 $O(d^2)$（整段序列累计 $O(n d^2)$）。
 
-因此，尽管线性注意力早在九年前就被提出由于其设计比较复杂，目前主流开源大语言模型——包括LLaMA3、Qwen2.5、DeepSeekV3和Mistra等仍未将线性注意力作为自回归生成的默认方案。
+此外，纯线性注意力将变长历史压缩进固定大小的状态矩阵中，容易在长上下文精确检索与回忆任务上出现性能退化。因此，尽管线性注意力自 2020 年（Katharopoulos et al.）系统提出以来不断演进，目前主流开源大语言模型——包括 LLaMA 3、Qwen2.5、DeepSeek-V3 和 Mistral 等——仍未将纯线性注意力作为自回归生成的默认方案，而是更多探索线性与全局注意力的混合架构。
 
 <div align="center">
   <img src="./images/10-6-全局注意力机制 vs 线性注意力机制.png" alt="全局注意力机制 vs 线性注意力机制" width="800">
@@ -303,67 +310,57 @@ generate_kv_readable(["I"])
 import numpy as np
 
 # ---- 配置 ----
-L = 5          # 序列长度 
-d = 2          # 特征维度
+tokens = ["I", "love", "deep", "learning", "<EOS>"]
+L = len(tokens)    # 序列长度 5
+d = 2              # 特征维度
 np.random.seed(42) # 设置随机种子以保证结果可复现
 
-# 随机生成 Q, K, V 矩阵，形状都是(L, d)
+# 随机生成 Q, K, V 矩阵，形状都是 (L, d)
 Q = np.random.rand(L, d)
 K = np.random.rand(L, d)
 V = np.random.rand(L, d)
 
-# 核映射φ(x)，这里用ReLU激活函数作为核函数的近似。
-# 在线性注意力中，使用核函数来近似softmax
-# 目的是将QK^T形式的二次复杂性O(L^2)降低为O(L * d)
+# 核映射 φ(x)，这里用 ReLU 激活函数作为核函数的近似。
+# 在线性注意力中，使用核函数来近似 softmax
+# 目的是将标准注意力的二次复杂度 O(L^2 * d) 降低为关于序列长度线性的 O(L * d^2)
 def phi(x):
     # ReLU
     return np.maximum(x, 0)
 
 # ---- 错误方式：右乘 K^T V (包含未来信息、非因果计算) ----
 # phi(K)是形状(L, d)的矩阵，phi(K).T是形状(d, L)的矩阵，V是形状(L, d)的矩阵
-KV_all = (phi(K).T @ V) 
+KV_all = (phi(K).T @ V)
 
-# 计算输出Y
-# 分子：phi(Q) (L, d)乘以KV_all (d, d)得到(L, d)，这是未经归一化的Attention结果。
+# 计算输出 Y
+# 分子：phi(Q) (L, d) 乘以 KV_all (d, d) 得到 (L, d)，这是未经归一化的 Attention 结果。
 Numerator = phi(Q) @ KV_all
 
-# 计算全局归一化因子Z
-# phi(K).sum(axis=0, keepdims=True) 对K沿着序列长度L求和，得到 (1, d)
-# .T 转换为 (d, 1)
-# 这里的归一化因子Z也是全局计算的，没有考虑因果性。
+# 计算全局归一化因子 Z
+# 这里的归一化因子 Z 也是全局计算的，没有考虑因果性。
 Denominator = phi(Q) @ phi(K).sum(axis=0, keepdims=True).T
 
-# Y_wrong：最终结果(L, d)，每一行Y_wrong[i]都受到了整个序列K和V的影响
+# Y_wrong：最终结果 (L, d)，每一行 Y_wrong[i] 都受到了整个序列 K 和 V 的影响
 Y_wrong = Numerator / Denominator
 print("错误方式 (包含未来信息)：")
 print(np.round(Y_wrong, 3))
 
 # ---- 正确方式：前缀累加器 (只用前缀、因果计算) ----
 # 这种方式是自回归模型在推理时应采用的线性注意力计算方法。
-# S: 累加器，用于存储 K^T V 的前缀和，S的形状是(d, d)，用于累积K^T V的乘积
-S = np.zeros((d, d)) 
-# Z: 归一化因子累加器，Z的形状是(d, 1)，用于累积K向量之和
-Z = np.zeros((d, 1)) 
+S = np.zeros((d, d))
+Z = np.zeros((d, 1))
 Y_correct = []
 
-# 遍历序列中的每一个位置i
+# 遍历序列中的每一个位置 i
 for i in range(L):
-    # 取出当前位置i的K, V, Q向量，并应用核映射
-    # ki, vi, qi形状均为(d, 1)
+    # 取出当前位置 i 的 K, V, Q 向量，并应用核映射，形状均为 (d, 1)
     ki, vi, qi = phi(K[i:i+1]).T, V[i:i+1].T, phi(Q[i:i+1]).T
-    
-    # 增量更新S：S += K[i]^T @ V[i]
-    # 累积所有历史token的(Kᵢᵀ Vᵢ)，构建前缀信息池用来在当前步骤从所有过去信息中“读”出需要的内容
-    S += ki @ vi.T            
-    
-    # 增量更新Z：Z += K[i]^T
-    # 前缀累加所有K_i，作为注意力归一化因子；只包含所有过去的信息，确保当前token不会看到未来内容
-    Z += ki                   
-    
-    # 计算当前位置i的输出y_i，分子：qi^T @ S_i；分母：qi^T @ Z_i
-    # y_i形状是(1, d)，只依赖于i之前（含 i）的信息
+
+    # 增量更新 S 和 Z：仅包含当前及之前的前缀信息，确保不会看到未来内容
+    S += ki @ vi.T
+    Z += ki
+
+    # 计算当前位置 i 的输出 y_i，形状为 (1, d)
     y_i = (qi.T @ S) / (qi.T @ Z)
-    
     Y_correct.append(y_i.flatten())
 
 Y_correct = np.array(Y_correct)
@@ -371,30 +368,42 @@ print("\n正确方式 (只用前缀)：")
 print(np.round(Y_correct, 3))
 
 # ---- 对比差异 ----
-print("\n差异 (错误 - 正确)：")
-
-# 理论上，Y_wrong[i]应该包含Y_correct[i]加上未来信息的影响。
-print(np.round(Y_wrong - Y_correct, 3))
+diff = Y_wrong - Y_correct
+print("\n差异 (错误未添加累加 - 正确添加累加)：")
+for tok, row in zip(tokens, diff):
+    print(f"{tok:>8s} -> {np.round(row, 3)}  (L2={np.linalg.norm(row):.3f})")
 ```
 
-输出（线性注意力机制的影响）
-> 差异 (错误未添加累加 - 正确添加累加)：
->
-> I -> [ 0.05  -0.196]
->
-> like -> [-0.097 -0.037]
->
-> deep -> [-0.058  0.028]
->
-> -> [-0. -0.]
+运行输出（线性注意力机制的影响）：
+```text
+错误方式 (包含未来信息)：
+[[0.443 0.308]
+ [0.418 0.324]
+ [0.423 0.321]
+ [0.461 0.297]
+ [0.427 0.318]]
 
-这段代码展示了自回归模型LLM推理中，“偷看未来”会产生编码偏差，以及**前缀累加**如何保证因果性，差异向量（错误方式未使用累加 - 正确前缀累加）量化了未来信息泄露对每个token的影响，错误方式使用一次性全局计算 $K^T V$ ，在每步输出中引入了未来token的信息。结果显示：
+正确方式 (只用前缀)：
+[[0.612 0.139]
+ [0.435 0.265]
+ [0.449 0.336]
+ [0.44  0.337]
+ [0.427 0.318]]
 
-  - **第一个token “I”** 受到所有4个未来token的影响，偏差最大。
-  - 随着序列推进，中间token受到未来个数token的影响逐渐减少，偏差依次减小。
-  - **最后一个token “”** 没有未来token，正确和错误方式输出完全一致，差异为零。
+差异 (错误未添加累加 - 正确添加累加)：
+       I -> [-0.169  0.169]  (L2=0.239)
+    love -> [-0.017  0.059]  (L2=0.061)
+    deep -> [-0.026 -0.016]  (L2=0.030)
+learning -> [ 0.021 -0.04 ]  (L2=0.046)
+   <EOS> -> [0. 0.]  (L2=0.000)
+```
 
-`前缀累加`是线性注意力在自回归任务中的核心技术，它通过增量更新在保持 $O(L)$ 计算复杂度的同时，严格保证因果性，防止未来信息泄露，从而确保每个`token`的表示仅依赖已生成的前文。因果掩码阻止模型看到未来，预测任务迫使模型根据前文推断下一个token，而注意力机制则帮助模型从前文抓取关键线索，三者协同作用使模型能够自动学习语言规律，实现高效且准确的自回归预测。
+这段代码展示了自回归模型 LLM 推理中，“偷看未来”会产生编码偏差，以及**前缀累加**如何保证因果性。差异向量（错误方式未使用累加 - 正确前缀累加）量化了未来信息泄露对每个 token 的影响，错误方式使用一次性全局计算 $K^T V$，在每步输出中引入了未来 token 的信息。结果显示：
+
+  - **前 $L-1$ 个位置（`I`、`love`、`deep`、`learning`）** 均因混入未来 token 的信息而与因果前缀累加结果产生非零偏差；由于不同未来项的加权贡献可能部分抵消，中间位置的偏差幅度并不一定严格单调递减（如本例中 `learning` 的 L2 偏差 `0.046` 大于 `deep` 的 `0.030`）。
+  - **最后一个 token `<EOS>`** 不存在任何未来 token，因此无论是否使用因果前缀累加，两种方式的输出恒完全一致，差异严格为零（`[0. 0.]`）。
+
+`前缀累加`是线性注意力在自回归任务中的核心技术，它通过增量更新在保持 $O(L d^2)$ 计算复杂度的同时，严格保证因果性，防止未来信息泄露，从而确保每个`token`的表示仅依赖已生成的前文。因果掩码阻止模型看到未来，预测任务迫使模型根据前文推断下一个token，而注意力机制则帮助模型从前文抓取关键线索，三者协同作用使模型能够自动学习语言规律，实现高效且准确的自回归预测。
 
 目前线性注意力机制的使用，还有最近 Kimi K3 的 KDA 等，在前面的章节提到过了。
 
@@ -472,17 +481,19 @@ $$\text{AI}_{\text{FFN}} = \frac{4BDFT}{4BDT + 4DF + 2BFT}$$
 
 **MLP 算术强度的简化**
 
-以 SwiGLU 为例，将分母各项除以 $2DF$ ：
+以 SwiGLU 为例，将分子分母同除以 $6DF$：
 
-$$\text{AI}_{\text{SwiGLU}} = \frac{3BDFT}{2BDT + 3DF + 2BFT}$$
+$$\text{AI}_{\text{SwiGLU}} = \frac{3BDFT}{2BDT + 3DF + 2BFT} = \frac{BT}{\frac{2}{3}\frac{BT}{F} + 1 + \frac{2}{3}\frac{BT}{D}}$$
 
-当 $D \gg B$ 且 $F \gg B$ 时，分母中 $3DF$ 项远大于含 $BFT、BDT$ 的项，近似有：
+当 $D \gg BT$ 且 $F \gg BT$ 时，分母中权重项 $3DF$ 远大于激活读写项 $2BFT + 2BDT$，近似有：
 
 $$\text{AI}_{\text{MLP}} \approx \frac{3BDFT}{3DF} = BT$$
 
-标准 FFN 类似：$\text{AI} \approx 4BDFT / 4DF = BT$。
+当 $BT \gg D, F$ 时，则由激活读写主导，算术强度不再随 $BT$ 增长，而是饱和于常数上限 $\frac{3DF}{2(D + F)}$。
 
-> **结论**——当模型维度远大于 batch size 时，MLP 部分的算术强度近似为 $BT$ 。
+标准 FFN 同理：当 $D \gg BT$ 且 $F \gg BT$ 时 $\text{AI}_{\text{FFN}} \approx 4BDFT / 4DF = BT$；当 $BT \gg D, F$ 时饱和于 $\frac{2DF}{2D + F}$。
+
+> **结论**——当模型维度（$D, F$）远大于单次处理的 token 总数 $BT$ 时，MLP 部分的算术强度近似为 $BT$；当 $BT$ 远大于模型维度时，算术强度饱和于 $\Theta(D)$ 量级的常数上限。
 
 ---
 
@@ -496,27 +507,29 @@ MLP 的主要复用来自输入 token 在多个输出通道上的复用，以及
 
 投影矩阵 $W_Q, W_K, W_V, W_{out}$ 均为 $D \times D$ ，共 4 个：
 
-$$\text{FLOPs}_{\text{proj}} = 4 \times 2BTD^2 = 8BTD^2$$
+$$\text{FLOPs}_{\text{proj, MHA}} = 4 \times 2BTD^2 = 8BTD^2$$
 
-$$\text{Bytes Transferred}_{\text{proj}} = 2(BTD + 4D^2 + BTD) = 4BDT + 8D^2$$
+由于核心注意力位于 QKV 投影与输出投影 $W_{out}$ 之间，线性投影阶段需要从 HBM 读取输入 $x$（$BTD$，假设 QKV 投影融合读取一次）、读取 4 个权重矩阵（$4D^2$）、写回 $Q, K, V$（$3BTD$），以及在核心注意力之后读取注意力输出 $O_{\text{attn}}$（$BTD$）并写回最终投影输出（$BTD$）：
 
-读取输入 $x$（ $BTD$ ）+ 4 个权重矩阵（ $4D^2$ ）+ 写回输出（ $BTD$ ）：
+$$\text{Bytes Transferred}_{\text{proj, MHA}} = 2(BTD + 3BTD + BTD + BTD + 4D^2) = 12BDT + 8D^2$$
 
-$$\text{AI}_{\text{proj, MHA}} = \frac{8BTD^2}{4BDT + 8D^2} = \frac{2BTD}{BT + 2D}$$
+$$\text{AI}_{\text{proj, MHA}} = \frac{8BTD^2}{12BDT + 8D^2} = \frac{2BTD}{3BT + 2D}$$
 
-当 $D \gg BT$ 时， $\text{AI} \approx BT$ ；当 $BT \gg D$ 时， $\text{AI} \approx 2D$ 。
+当 $D \gg BT$ 时， $\text{AI}_{\text{proj, MHA}} \approx BT$ ；当 $BT \gg D$ 时， $\text{AI}_{\text{proj, MHA}} \approx \frac{2}{3}D$ 。
 
 **b.GQA/MQA 组查询， $H_{kv}$ < H**
 
 K、V的投影矩阵变为 $D \times D_{\text{kv}}$ ，其中 $D_{\text{kv}} = (H_{\text{kv}} / H) \cdot D$ ，Q 和 O 的投影仍为 $D \times D$ 。
 
-$$\text{FLOPs}_{\text{proj，GQA}} = 2 \times 2BTD^2 + 2 \times 2BTD \cdot D{\text{kv}} \cdot H = 8BTD^2$$
+$$\text{FLOPs}_{\text{proj, GQA}} = 2 \times 2BTD^2 + 2 \times 2BTD \cdot D_{\text{kv}} = 4BTD(D + D_{\text{kv}})$$
 
-$$\text{Bytes Transferred}_{\text{proj，GQA}}=2(BDT + 2D^2 + 2DD_{kv} + BDT)=4BDT+4D(D+D_{kv})$$
+相应地，QKV 投影写回的数据量为 $BTD + 2BTD_{\text{kv}}$，权重总量为 $2D^2 + 2DD_{\text{kv}}$，加上读输入 $x$、读 $O_{\text{attn}}$ 与写回最终输出共 $3BTD$：
 
-$$\text{AI}_{\text{proj，GQA}} = \frac{8BTD^2}{4BDT+4D(D+D_{kv})}$$
+$$\text{Bytes Transferred}_{\text{proj, GQA}} = 2(4BTD + 2BTD_{\text{kv}} + 2D^2 + 2DD_{\text{kv}}) = 8BDT + 4BD_{\text{kv}}T + 4D(D + D_{\text{kv}})$$
 
-权重参数量减少，从而**减少了从 HBM 读取权重的数据量**。GQA 的优势主要体现在减少 KV cache 的显存占用和带宽消耗，而**非减少线性投影部分的 FLOPs**。
+$$\text{AI}_{\text{proj, GQA}} = \frac{4BTD(D + D_{\text{kv}})}{8BDT + 4BD_{\text{kv}}T + 4D(D + D_{\text{kv}})} = \frac{BTD(D + D_{\text{kv}})}{BT(2D + D_{\text{kv}}) + D(D + D_{\text{kv}})}$$
+
+当 $D_{\text{kv}} = D$ 时该式精确退化为 MHA 结果；当 $D \gg BT$ 时同样有 $\text{AI}_{\text{proj, GQA}} \approx BT$；当 $BT \gg D$ 时饱和于 $\frac{D(D + D_{\text{kv}})}{2D + D_{\text{kv}}}$。K/V 权重参数量减少，既**减少了从 HBM 读取权重的数据量**，也相应降低了 K/V 线性投影的 FLOPs（例如 $H_{\text{kv}}/H = 1/8$ 时注意力线性投影总 FLOPs 减少 $43.75\%$）；不过 GQA 最核心的推理收益仍是把 KV Cache 的显存占用与带宽消耗缩小为 MHA 的 $H_{\text{kv}}/H$。
 
 **核心注意力部分：**
 
@@ -545,7 +558,7 @@ GQA 下 KV cache 大小缩小为 $(B, H_{\text{kv}}, S, d_h)$ ，**FLOPs 不变�
 
 $$\text{Bytes Transferred}_{\text{core, GQA}} = 2(BTD + 2B \cdot H_{\text{kv}} \cdot S \cdot d_h + BTD) = 4BDT + 4B S D_{\text{kv}}$$
 
-$$\text{AI}_{\text{core, GQA}} = \frac{4BTSD}{4BDT + 4BSD{\text{kv}}} = \frac{TS}{T + S \cdot (D_{\text{kv}}/D)}$$
+$$\text{AI}_{\text{core, GQA}} = \frac{4BTSD}{4BDT + 4BSD_{\text{kv}}} = \frac{TS}{T + S \cdot (D_{\text{kv}}/D)}$$
 
 GQA 通过减少 KV cache 的传输量，提高了核心注意力部分的算术强度，使 Decode 阶段更容易接近 compute-bound。
 
@@ -555,9 +568,9 @@ GQA 通过减少 KV cache 的传输量，提高了核心注意力部分的算术
 
 $$\text{FLOPs} = 8BTD^2 + 4BTSD$$
 
-$$\text{Bytes Transferred} = (4BDT + 8D^2) + (4BDT + 4BDS) = 8BDT + 8D^2 + 4BDS$$
+$$\text{Bytes Transferred} = (12BDT + 8D^2) + (4BDT + 4BDS) = 16BDT + 8D^2 + 4BDS$$
 
-$$\text{AI}_{\text{Attention}}=\frac{8BTD^2 + 4BTSD}{8BDT + 8D^2 + 4BDS}$$
+$$\text{AI}_{\text{Attention}}=\frac{8BTD^2 + 4BTSD}{16BDT + 8D^2 + 4BDS}$$
 
 ---
 
@@ -572,29 +585,20 @@ $$\text{AI}_{\text{Attention}}=\frac{8BTD^2 + 4BTSD}{8BDT + 8D^2 + 4BDS}$$
 
 **Prefill 阶段(T = S)**
 
-当 $D \gg B， F \gg B$ 的情况中有：
+- **MLP 与 Attention 线性投影部分**：当总 token 数远小于模型维度（$BS \ll D, F$）时，权重读取占主导，二者算术强度均近似为 $\text{AI}_{\text{MLP}} \approx \text{AI}_{\text{proj}} \approx BT = BS$；当长上下文或大批量使 $BS \gg D, F$ 时，激活读写占主导，二者不再随 $BS$ 线性增长，而是分别饱和于 $\Theta(D)$ 量级的常数上限（如 SwiGLU 饱和于 $\frac{3DF}{2(D+F)}$，MHA 投影饱和于 $\frac{2}{3}D$，GQA 投影饱和于 $\frac{D(D+D_{\text{kv}})}{2D+D_{\text{kv}}}$）。
+- **Attention 核心部分**：代入 $T = S$，MHA 下 $\text{AI}_{\text{core, MHA}} = \frac{S \cdot S}{S + S} = \frac{S}{2}$；GQA/MQA 下 $\text{AI}_{\text{core, GQA}} = \frac{S}{1 + H_{\text{kv}}/H}$（若采用因果掩码跳过上三角计算，上述核心注意力的 FLOPs 与算术强度均减半）。
 
-MLP 算术强度表示 $\text{AI}_{\text{MLP}} \approx BT = BS$
+对于较长序列 $S$ 或较大 $BS$，无论是处于 $\approx BS$ 区间还是饱和于 $\Theta(D)$ 上限，算术强度都远高于 GPU 算力带宽比，MLP 与 Attention 均属于 compute-bound。
 
-两种情况中的 Attention 核心部分算术强度，代入 $T = S$ 可得 $\text{AI}_{\text{core}} \approx \frac{S \cdot S}{S + S} = \frac{S}{2}$
-
-同理可得，两种情况中的 Attention 线性投影部分算术强度 $\text{AI}_{\text{proj}} \approx BT = BS$ .
-
-对于长序列S，算术强度很高，Attention也算是 compute-bound。
-
-> Prefill 阶段结论：只要 batch size 足够大或序列足够长，并且模型计算维度远大于 batch size，主要的性能瓶颈限制是 compute-bound，这就是 Prefill 阶段的吞吐量主要受 GPU 算力限制。
+> Prefill 阶段结论：只要单次处理的 token 总数 $BS$ 足够大（batch size 较大或输入序列较长），主要的性能瓶颈限制是 compute-bound，这就是 Prefill 阶段的吞吐量主要受 GPU 算力限制的原因。
 
 **Decode 阶段(T = 1，只考虑逐 token 生成 )**
 
-当 $D \gg B， F \gg B$ 的情况中有：
+当 $D \gg B, F \gg B$（因 $T=1$，即满足 $D \gg BT, F \gg BT$）时：
 
-MLP 算术强度表示 $\text{AI}_{\text{MLP}} \approx B \times 1 = B$
-
-B = 1 时算术强度仅为 1，远低于 GPU 的 $\frac{巅峰的计算值}{带宽比}$ ，算是 memory-bound。增大 batch size 可以提高算术强度，这是 continuous batching 的核心动机之一。
-
-两种情况中的 Attention 核心部分算术强度代入 $T = 1$  ，可得 $\text{AI}_{\text{core}} = \frac{1 \times S}{1 + S} = \frac{S}{S + 1} \approx 1 \quad (\text{当 } S \gg 1)$ ，算术强度趋近于 1，意味着每读取一个字节只做约一次浮点运算，是 memory-bound。
-
-两种情况中的 Attention 线性投影部分算术强度：$\text{AI}_{\text{proj}} \approx B$ ，与 MLP 类似， BB 较小时是 memory-bound。
+- **MLP 算术强度**：$\text{AI}_{\text{MLP}} \approx B \times 1 = B$。$B = 1$ 时算术强度仅为 1，远低于 GPU 的 $\frac{\text{峰值算力}}{\text{带宽}}$ 比值，属于 memory-bound。增大 batch size 可以提高算术强度，这是 continuous batching 的核心动机之一。
+- **Attention 核心部分算术强度**：代入 $T = 1$，MHA 下 $\text{AI}_{\text{core, MHA}} = \frac{1 \times S}{1 + S} = \frac{S}{S + 1} \approx 1 \quad (\text{当 } S \gg 1)$；GQA/MQA 下 $\text{AI}_{\text{core, GQA}} = \frac{S}{1 + S \cdot (H_{\text{kv}}/H)} \approx \frac{H}{H_{\text{kv}}} \quad (\text{当 } S \gg H/H_{\text{kv}})$（例如 Llama-3 70B 中 $H/H_{\text{kv}} = 64/8 = 8$）。虽然 GQA/MQA 将核心注意力算术强度提升了 $H/H_{\text{kv}}$ 倍，但仍远低于现代 GPU 的算力带宽比（通常超过 100 FLOPs/Byte），因此仍属 memory-bound。
+- **Attention 线性投影部分算术强度**：MHA 与 GQA 下均有 $\text{AI}_{\text{proj}} \approx B$，与 MLP 类似，$B$ 较小时是 memory-bound。
 
 > Decode 阶段结论：在典型推理场景（B=1 或较小）下，大部分性能瓶颈限制是 memory-bound。因此，在 Decode 阶段性能瓶颈主要在于 HBM 带宽——模型需要从显存读取全部权重参数和 KV cache，每读取一次仅做极少量计算。
 
@@ -665,7 +669,7 @@ LLM推理阶段（自回归生成 + KV Cache）
 
 *解码阶段会依据模型输出的词汇表概率分布，选取一个token作为生成结果如取最大概率、按分布采样等，并将其作为下一步的输入继续生成。*
 
-> 总的来说就是，批量 $B$ 可以显著提升系统总体吞吐，但自回归生成和不断增长的`KV Cache`决定了单条请求的延迟最终受显存带宽限制。随着生成推进，即使系统仍能对多条请求进行合批，单条请求自身每一步解码的计算仍然只能处理1个`token`，并且随着KV Cache变大，其算术强度不断下降，性能表现会逐渐逼近单独处理即`B≈1`时的有效计算强度。
+> 总的来说，增大批量 $B$ 可以分摊模型权重的 HBM 读取开销、提升 MLP 与线性投影的算术强度与系统总体吞吐；但不同请求的 KV Cache 彼此独立、无法跨请求共享，核心注意力的算术强度始终受限于约 $H/H_{\text{kv}}$（MHA 约为 1，GQA 为组大小）且与 $B$ 无关。当序列很长、KV Cache 读取量超过权重读取量后，整个解码层的算术强度会被拉向 $H/H_{\text{kv}}$（而非继续随 $B$ 线性增长），单条请求的延迟仍受显存带宽制约。
 
 算术强度分析解释了“为什么不同阶段受不同硬件资源限制”，但我们感受到的模型性能还要通过 TTFT、ITL/E2E Latency 和 Throughput 来描述；同时，调度策略会把单请求的 Decode 组织成系统级批处理。因此，下面把内核级瓶颈和服务级指标连接起来。
 
@@ -684,18 +688,17 @@ LLM推理阶段（自回归生成 + KV Cache）
 
 **批量处理**
 
-KV Cache减轻了计算和带宽压力后，GPU核心利用率提升，可以通过批量处理进一步优化吞吐量。
+KV Cache 虽大幅消除了历史 token 的重复计算，却将额外开销转移到了显存容量与 HBM 带宽上，使得小批次 Decode 阶段 GPU 计算核心利用率偏低；因此需要借助批量处理摊薄权重访存开销，进一步提升系统吞吐量。
 
 **批量处理方式**
 
-1. **静态Batching**：将固定数量的请求或token打包。
-2. **动态、持续Batching**：
-
-   - 在等待生成新token时立即打包下一个请求。
-   - **多请求拼Batch**，不同长度和进度的请求动态组合，提高GPU并行利用率。
+1. **静态 Batching（Static Batching）**：预先凑齐固定数量的请求一起执行，必须等待批内最长的请求全部生成完毕后才能释放槽位并启动下一批，短请求完成后会造成空闲填充（padding）浪费。
+2. **动态 Batching（Dynamic Batching，请求级）**：按时间窗口动态收集到达的请求组成批次，避免死等固定批大小，但通常仍以整个批次为单位完成生成。
+3. **连续 Batching（Continuous Batching，迭代级调度）**：以**单步解码迭代（iteration）**为粒度动态调度——每完成一次 token 生成迭代，若有请求输出结束符完成生成，立即将其移出批次并在下一迭代把队列中的新请求插入空闲槽位，无需等待批内其他长请求结束，从而大幅提升 GPU 利用率与在线服务吞吐量。
 
 ```text
-请求1: T1,T2,T3 | 请求2: T1,T2 -> 动态拼成Batch -> GPU并行计算
+迭代 k  : [请求1(生成T3), 请求2(生成T2→结束)] -> GPU 并行计算
+迭代 k+1: [请求1(生成T4), 请求3(新插入/T1)]  -> 无需等待请求1结束即可补入新请求
 ```
 
 **增益**：提高整体吞吐量，特别适合在线服务、请求长短不一的场景。
@@ -750,13 +753,13 @@ KV Cache减轻了计算和带宽压力后，GPU核心利用率提升，可以通
 - 固定LLM参数的方法：通过`优化输入`表示，在**保持原始LLM参数冻结的同时**，提供了多样化的提示压缩策略，这些方法显著提升了计算效率与内存利用率，使得LLM能更高效地应用于广泛的任务场景。
 - 基于要点词元的方法：通过`将上下文转化为紧凑且可复用的词元`，**提供了一种强大的输入长度缩减框架**,这类方法带来了显著的效率提升，但通常需要更新LLM的参数，以实现有效的压缩与集成。
 
-其中软提示的优点是**参数量小、可复用**，并且在**不微调模型主体权重**的情况下即可获得良好性能。然而，需要注意的是：
+软提示压缩的优点在于能够突破离散自然语言表达的限制，实现更高的压缩比（如将数百至上千个 token 压缩为少量连续记忆向量）；部分方法（如外接编码器或投影器）还可在冻结主 LLM 权重的前提下部署。然而，需要注意的是：
 
-- **推理开销**：软提示并不自动降低推理计算，因为它们仍需参与整个模型的前向传播和注意力计算；
-- **可解释性**：软提示是连续向量，在冻结LLM主体的情况下被优化为引导模型生成特定输出，但向量本身不对应任何可读的词语或语义概念。每个向量存在于高维空间中，不同维度的组合共同作用于模型行为，因此可解释性较低且不直观；
-- **泛化能力**：软提示通常是针对特定任务或训练数据学习的，引导效果对训练数据之外的情况较敏感，泛化能力通常不如显式的自然语言提示或对模型主体的微调，对`prompt`风格变化尤其敏感。
+- **额外编码开销**：压缩后的软提示虽能显著缩短主 LLM 需处理的序列长度并减小 KV Cache，但生成这些连续压缩向量本身通常需要额外的编码器前向计算（若压缩后的上下文可跨请求复用，该开销可被摊薄）；
+- **可解释性**：软提示是连续向量，向量本身不对应任何可读的词语或语义概念。每个向量存在于高维空间中，不同维度的组合共同作用于模型行为，因此可解释性较低且不直观；
+- **泛化能力**：软提示压缩模块通常是针对特定任务或训练数据学习的，压缩与还原效果对训练分布之外的情况较敏感，泛化能力通常不如显式的自然语言提示，对`prompt`风格变化尤其敏感。
 
-> 从推理机制上看，硬提示词与软提示词都会扩展输入序列长度，并参与自注意力计算。其不同之处在于，硬提示词由离散token经embedding映射得到，而软提示词则以通过学习好的额外可学习参数得到的连续向量（不改变LLM原有结构）直接注入模型输入表示中。
+> 从推理机制上看，硬提示词压缩与软提示词压缩的共同目标都是**缩短**送入主 LLM 的有效序列长度：前者输出更短的离散 token 序列，后者输出数量远少于原文的连续压缩向量直接注入模型输入表示中（需注意与参数高效微调中的 Prompt Tuning 区分——Prompt Tuning 是在原输入前额外拼接可学习前缀以适配任务，会增加而非缩短序列长度）。
 
 **3. 在视觉层面进行prompt压缩**
 
@@ -769,7 +772,7 @@ KV Cache减轻了计算和带宽压力后，GPU核心利用率提升，可以通
 
 **Step1 文本 → 图像**：将原始文本prompt转化为一张图片，可以是文字渲染图或经过特殊视觉编码的图像表示；
 
-**Step2 模型读取**：通过`OCR`或视觉编码模块如`CLIP`的文本编码器或专门的图像文本理解模块提取图像中的信息；
+**Step2 视觉编码与读取**：通过视觉编码器（如 DeepSeek-OCR 中的 DeepEncoder，串联 SAM ViTDet、16× 卷积压缩器与 CLIP ViT 图像编码器）将渲染图像直接压缩编码为少量视觉 token，再交由语言模型解码器读取处理；
 
 **Step3 压缩效果**：视觉编码将长文本压缩为固定维度的图像表示，从而减少`序列长度`或`token数量`对自回归模型的计算压力。
 
@@ -788,11 +791,11 @@ KV Cache减轻了计算和带宽压力后，GPU核心利用率提升，可以通
 
 状态空间模型（SSM）可以被视为对传统`RNN`的一种扩展，其在信号处理和长序列建模方面表现出色。近年来，有研究尝试将`SSM`应用于自然语言上下文建模，尤其在捕捉远程依赖方面具有优势。与自回归Transformer依赖显式KV缓存不同，SSM通过隐状态的连续更新以及训练阶段学习得到的权重矩阵**实现对长期依赖信息的建模**。在长序列处理上，SSM的计算复杂度低于标准自回归Transformer，因此速度通常更快。
 
-然而，部分SSM实现仍可能在处理极长序列时面临长期依赖保持的挑战。具体而言，在训练过程中，隐藏状态的反向传播可能出现梯度消失或爆炸，导致长期信息衰减从而在某些文本生成或理解任务中影响模型的整体性能。为了改善SSM在长期依赖建模中的能力，出现了一些新的线性注意力机制，例如：
+然而，部分SSM实现仍可能在处理极长序列时面临长期依赖保持的挑战。具体而言，在训练过程中，隐藏状态的反向传播可能出现梯度消失或爆炸，导致长期信息衰减从而在某些文本生成或理解任务中影响模型的整体性能。为了改善SSM在长期依赖建模中的能力，出现了一些改进的状态空间模型与循环序列架构，例如：
 
-- Mamba：在标准SSM的基础上优化了状态矩阵和数值稳定性，提升长序列建模能力。
+- Mamba：让 SSM 的参数（$\Delta, B, C$）随当前输入动态变化（选择性机制），实现对历史信息的选择性记忆与遗忘，并结合硬件感知的并行扫描算法高效计算。
 - 其他基于RNN的方法（如LSTM）：不是SSM的直接变体，其通过门控机制解决长期依赖问题。
-- S5：在S4的基础上，S5对连续时间状态空间进行离散化，使卷积核能够高效作用于整个序列。这种离散化方法在自然语言处理等任务中非常有效，同时通过调整输出结构和状态更新方式，在一定程度上缓解了长期依赖信息衰减的问题。
+- S5：在S4的基础上，将多个独立的单输入单输出（SISO）SSM 替换为单个多输入多输出（MIMO）SSM，并改用时域并行扫描（parallel scan）替代全局卷积核来高效计算整段序列。
 
 SSM 的核心变化是“如何保存历史”：它把历史信息压缩到递归更新的状态中，从而没有了显式 KV Cache 的依赖，但它仍然需要处理序列状态（通过存储的隐藏中间状态）。下面进一步改变“如何生成”：扩散模型尝试在位置维度或块内并行恢复多个 token，以减少严格逐 token 解码带来的串行等待。
 
@@ -803,7 +806,7 @@ SSM 的核心变化是“如何保存历史”：它把历史信息压缩到递�
   <p><em>图 11. 扩散模型</em></p>
 </div>
 
-在10.2.1 Transformer中提到，虽然扩散模型也可以存储一些不随扩散更新的KV状态信息，但由于扩散模型可以在空间位置上并行生成多个token，因此其推理速度在很大程度上不受显存限制影响，特别是在处理大批量生成任务时优势明显。
+在 3.1 节 Transformer 中提到，全序列扩散语言模型无法像自回归模型那样直接复用逐 token 累积的因果 KV Cache；不过由于扩散模型在单次前向中可并行更新多个位置的 token，提高了每次加载模型权重时的算术强度，因此在**小批量、显存带宽受限**的解码场景下具备降低单请求延迟的潜力（而在大批量、算力已趋饱和的场景下，多步迭代去噪与双向注意力带来的额外计算量会削弱其速度优势）。
 
 然而，扩散模型的设计擅长处理空间维度的信息，而自然语言本质上是时间序列，存在严格的因果依赖关系。这就导致扩散模型在生成长文本或有逻辑依赖的内容时容易出现问题，例如生成一段代码时可能速度很快，但容易出现明显的逻辑错误或语法错误。其中有研究发现，扩散语言模型在解码时会优先提交**高置信度的 token**，而将高熵的**低置信度 token** —— 尤其是逻辑连接词（如"因为"、"所以"、"但是"）系统性地推迟到后面阶段才生成，这种基于置信度排序的生成方式会引发两个问题：
 
@@ -839,10 +842,8 @@ SSM 的核心变化是“如何保存历史”：它把历史信息压缩到递�
 
 考虑到AR模型具备强大的知识容量和优秀性能，近期研究尝试**用预训练AR模型初始化MDLM或DLM**，以降低训练成本并缩小性能差距，例如：
 
-- **DiffusionLLaMA**和**Dream-7B**：
-
-  - 在训练过程中采用**掩码退火策略**，逐步将因果注意力过渡为双向注意力。
-  - 同时结合基于CART的损失重加权方案，平衡词元级学习动态。
+- **DiffuLLaMA（DiffusionLLaMA）**：在从预训练 AR 模型适配转换过程中采用**注意力掩码退火策略**，逐步将因果注意力过渡为双向注意力。
+- **Dream-7B**：采用基于 Qwen2.5-7B 的 AR 权重移位初始化，并结合 **CART（上下文自适应词元级噪声重调度）** 损失重加权方案，平衡词元级学习动态。
 
 - **RND1**
 
@@ -888,8 +889,8 @@ token索引值:   1    2    3    4    5    6    7    8    9    10   11
 研究不是从零开始训练扩散模型，而是采用在AR模型训练过程采用扩散风格输入数据，也就是AR迁移学习转换为扩散模型，这一范式转换有3个阶段：(1) 从AR到全序列掩码扩散模型的持续预训练；(2) 块扩散预训练，实现从标记级到块级扩散建模的过渡；(3) 后续进行有监督微调、直接偏好优化，以实现对齐并进行任务专项优化。
 
 <div align="center">
-  <img src="./images/10-12-LLDaA2.0训练过程图示.png" alt="LLDaA2.0训练过程图示" width="800">
-  <p><em>图 12. LLDaA2.0训练过程图示</em></p>
+  <img src="./images/10-12-LLDaA2.0训练过程图示.png" alt="LLaDA 2.0训练过程图示" width="800">
+  <p><em>图 12. LLaDA 2.0训练过程图示</em></p>
 </div>
 
 **Step 1：渐进式块大小预热**
@@ -907,19 +908,19 @@ token索引值:   1    2    3    4    5    6    7    8    9    10   11
 - 逐步提升模型对**长上下文、复杂掩码模式以及块内联合一致性**的建模能力；
 - 使AR初始化的模型权重更自然地适配后续的扩散模型生成范式。
 
-> 由于不同块之间的token可能在语义上不相关，但注意力机制仍会尝试分配权重，这使得扩散模型在`跨块`建模时存在形成虚假依赖关系的风险，从而可能引发语义混淆以及`双向注意力机制`训练不稳定。为避免这种跨块干扰，我们引入文档级注意力掩码（mask），将自注意力限制在单个块内部，从而保证上下文建模的一致性和训练稳定性。
+> 由于拼接在同一条训练序列中的不同文档在语义上互不相关，直接计算全局注意力会产生跨文档的虚假依赖与语义混淆，从而影响双向注意力训练的稳定性。为此引入文档级注意力掩码（Document-level Attention Mask），将自注意力严格限制在各自文档边界之内（见图 12 右侧）；而在**同一文档内部**，BDLM 仍保持块内双向（$M_{\text{BD}}$）、块间因果（$M_{\text{BC}} / M_{\text{OBC}}$）的块扩散注意力模式。
 
 **Step2：对第一阶段得到的模型进行稳定训练**
 
-在第一阶段的大规模训练完成后，当块大小固定为4096并且模型切换至MDLM模式时，每个块都会占用一定的`KV缓存`。此时，跨块注意力计算中与当前块关联度较低的信息可以被屏蔽，从而显著降低计算开销，使数据在MDLM范式下得以更高效处理。
+在 Warmup 阶段结束、块大小增至全序列长度 4096 并切换至全序列 MDLM 模式后，训练不再像块扩散（BDLM）那样需要同时拼接带噪序列 $x_t$ 与干净序列 $x_0$（输入长度 $2L$），而只需处理长度为 $L$ 的带噪序列（见图 12 中间 `Doc-level Full Attention Mask`），从而显著降低了注意力计算开销，使数据在 MDLM 范式下得以更高效处理。
 
-随着模型适应该模式，稳定训练阶段的重点转向在经过筛选的大规模语料库上进行广泛训练，**以进一步提升第一阶段模型的扩散表征能力**。在此阶段，每个输入序列作为单个块进行处理，块大小固定为4096，使块内注意力覆盖整个序列，从而保证块内上下文完整建模，并等效于经典的MDLM设置。
+随着模型适应该模式，稳定训练阶段的重点转向在经过筛选的大规模语料库上进行广泛训练，**以进一步提升第一阶段模型的扩散表征能力**。在此阶段，每个输入序列作为单个块进行处理，块大小固定为4096，使块内注意力覆盖整个序列（同时仍遵循文档边界隔离），并等效于经典的MDLM设置。
 
-**Step 3:全局注意力转化为局部注意力**
+**Step 3：块大小衰减（从全序列 MDLM 过渡回紧凑 BDLM）**
 
-在前两个阶段的大规模`MDLM`训练完成后，模型已经学会了全局上下文信息。接下来，通过逐步将块大小从4096缩小到更小的值，模型逐步从全局块条件化过渡到局部块条件化`BDLM`模式。块大小减小意味着注意力计算只在单个块内进行，这显著降低了显存消耗并加快推理速度，同时保留局部块内的上下文信息以理解语义。为了不完全丢失长距离依赖，模型在衰减过程中仍有部分全局注意力，使其能够一定程度上捕捉跨块关系，从而在提高效率的同时保留对远距离文本的建模能力。
+在前两个阶段的大规模 `MDLM` 稳定训练完成后，模型已经充分掌握全局去噪与长上下文建模能力。接下来，通过逐步将块大小从 4096 衰减至更小的值（如 32），模型从全序列 MDLM 过渡回紧凑的块扩散（`BDLM`）模式：每个块内部保持双向并行去噪，块与块之间保持完整因果注意力（每个块可关注同文档内所有前置块，见图 12 左下角），从而在保留长程上下文依赖的同时支持推理期的块级 KV Cache 复用与更高生成效率。
 
-> BDLM和MDLM都是扩散语言模型中的注意力策略。MDLM强调捕获全局依赖，支持块内与跨块的全局注意力以建模长程关系；而BDLM则侧重局部上下文，主要将注意力限制在单个块内，从而在满足必要因果约束的前提下显著提高计算效率并降低显存开销。
+> MDLM 与 BDLM 均属离散掩码扩散范式：MDLM 将整段序列视为单个全局双向去噪块，推理时难以复用因果 KV Cache；BDLM 则采用“块内双向去噪 + 块间因果自回归”的混合注意力，既保留同文档跨块的长程因果依赖，又兼顾块内并行与推理期 KV Cache 复用。
 
 **LLaDA2.0成果**
 在更大模型LLaDA2.0-flash中，这一潜力尤为明显。该模型平均得分达73.18，与Qwen3-30B-A3B-Instruct-2507（73.60）等顶尖AR模型不相上下。更重要的是，LLaDA2.0-flash在`复杂生成任务`、`编码能力`、`智能体能力`以及高级数学等方面均优于同类AR模型，**显示出扩散架构的潜在优势**。
@@ -928,7 +929,7 @@ token索引值:   1    2    3    4    5    6    7    8    9    10   11
 
 扩散和块扩散说明了一种更激进的方向，通过放松 token 级因果顺序换取并行效率，但这也带来离散 token 对齐、上下文一致性和 KV Cache 调度等问题。如果希望保留目标模型的自回归分布，又尽量减少目标模型逐 token 的调用次数，就自然想到推测解码这个办法。
 
-### 4.3 [推测解码](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)
+### 4.3 推测解码
 
 <div align="center">
   <img src="./images/10-13-大模型与小模型协作.png" alt="大模型与小模型协作" width="800">
@@ -937,56 +938,56 @@ token索引值:   1    2    3    4    5    6    7    8    9    10   11
 
 大型语言模型在完成一些文本任务时以牺牲推理`延迟`为代价取得显著效果，因此有大小模型协作完成任务的思路解决在尽可能保持能力的前提下，减少延迟问题。关于大小模型协作有两个策略，它们虽然都在解决同一个问题，但是有着本质的不同：
 
- - **推测解码（Speculative Decodeing）**：小模型以自回归方式一次生成一段候选token序列，大模型对该序列进行并行前向计算并验证其与目标分布的一致性；若在某一位置出现不一致，则接受此前一致的token前缀，并从该位置`回滚`然后大模型接管生成，这一过程不断重复直到完成相应问题为止。
+ - **推测解码（Speculative Decoding）**：小模型（draft model，$q$）以自回归方式一次起草 $\gamma$ 个候选 token，大模型（target model，$p$）对整段候选序列做一次并行前向计算得到各位置目标分布 $p$。验证时逐位按修正拒绝采样以概率 $\min\left(1, \frac{p(x_i)}{q(x_i)}\right)$ 接受草稿 token（贪心解码下退化为与大模型 argmax 一致即接受）：一旦某位置被拒绝，则接受此前前缀并丢弃后续草稿，由大模型从归一化残差分布 $\mathrm{norm}(\max(0, p - q))$ 补采**一个**替代 token，随后交回小模型继续起草；若全部 $\gamma$ 个草稿均被接受，还可利用本次并行前向额外从 $p$ 采出第 $\gamma+1$ 个 token。该机制在数学上严格保证输出分布与单独运行大模型**完全一致（无损）**。
  - **级联解码**：小模型对当前生成步骤进行一次前向计算，并基于其**预测token分布（生成token之前）的不确定性 (如最大概率或熵)** 决定该步token的生成是由小模型直接生成还是交由大模型生成一个置信度，整个过程就是**小模型预测相关概率是否达到阈值，达到则继续按照预测让小模型生成token，否则由大模型重新响应计算生成token**，重复直到完成相应的问题为止。
 
-> 一句话总结：推测解码通过“并行验证生成token的一致性”来减少大模型的串行解码步数；级联解码通过“基于token分布的不确定性进行风险感知路由”来减少大模型的调用频率。
+> 一句话总结：推测解码通过“并行验证 + 修正拒绝采样”在严格无损的前提下减少大模型的串行解码步数；级联解码通过“基于 token 分布不确定性的延迟/路由规则”以可控质量波动换取更少的大模型调用频率。
 
 <div align="center">
-  <img src="./images/10-14-[推测解码](httpsresearch.googleblogspeculative-cascades-a-h.png" alt="[推测解码](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)" width="800">
-  <p><em>图 14. [推测解码](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)</em></p>
+  <img src="./images/10-14-[推测解码](httpsresearch.googleblogspeculative-cascades-a-h.png" alt="推测级联与推测解码对比示意" width="800">
+  <p><em>图 14. 推测级联与推测解码对比示意（来源：Google Research 博客）</em></p>
 </div>
 
 *动画演示：对GSM8K数据集中一道算术题（玛丽一共有30只羊。她每天从其中一半那里取1公斤牛奶，另一半从另一半那里取2公斤牛奶，那么她每天收集多少牛奶？）的推测级联和推测解码方法进行比较。草稿token以黄色显示，已验证token以红色显示。推测级联方法得出了正确答案，且速度比推测解码更快。*
 
-Google团队在分析推测解码与级联解码两种策略时发现：推测解码通过允许小模型生成与目标分布可能存在偏差的草稿序列，并由大模型并行进行可接受性验证，从而显著减少大模型的串行解码开销；而级联解码则通过路由机制在生成前判断当前步骤是否需要调用大模型，以保证最终生成质量不低于大模型本身，但该策略由于引入了额外的决策与模型切换过程，在延迟上的优化幅度通常不如推测解码显著。
+Google 团队在对比推测解码与级联解码两种策略时指出：标准推测解码严格保证输出分布与大模型完全一致（无损），但验证条件严格、拒绝率较高；级联解码则通过路由（延迟）规则允许一定的质量波动，以换取更少的大模型调用次数，但传统级联需要串行决策与切换调用，在延迟上的优化幅度通常不及并行验证。
 
 <div align="center">
-  <img src="./images/10-15-不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（ gamma=1 ）.png" alt="不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（ \gamma=1 ）" width="800">
-  <p><em>图 15. 不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（ \gamma=1 ）</em></p>
+  <img src="./images/10-15-不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（ gamma=1 ）.png" alt="不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（采样温度 T=1）" width="800">
+  <p><em>图 15. 不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（采样温度 T=1）</em></p>
 </div>
 
-图 10.13表明，大模型一致性检验小模型生成token拒绝率高于大模型置信度检验小模型预测token分布，因此通过大模型概率判断小模型生成block的可接受性，比直接比较模型分布更能平衡质量与延迟。于是Google团队在分析推测解码与级联解码的质量–成本权衡后提出了**推测级联（Speculative Cascades）**——该方法构建由多个规模递增的模型组成的级联结构，小模型以自回归方式生成`草稿block`，并由更大的模型对该block进行并行可接受性验证；若验证通过，则直接接受该block并由小模型继续生成后续草稿，否则丢弃该block并升级由更大模型重新生成。通过这种方式，**在保证最终输出质量由最大模型兜底的前提下**，最大化利用小模型完成可接受生成从而实现推理阶段质量、成本与延迟的折中。
+图 15 对比了不同延迟/接受规则在不同拒绝率下的任务质量表现（采样温度 $T=1$），可见基于 token 级特征的延迟规则（`SpecDecode [Token]`）在同等拒绝率下能取得更优质量（即同等质量下拒绝率更低）。基于此，Google 团队结合推测解码与级联解码提出了**推测级联（Speculative Cascades）**——使用一对大小模型 $(q, p)$，先由小模型 $q$ 以自回归方式起草长度为 $\gamma$ 的候选 token 序列，再由大模型 $p$ 对其并行打分，并通过可调的延迟规则（deferral rule）**逐个 token** 判定接受草稿或改用大模型分布：若某位置触发延迟（拒绝），则接受此前前缀并在该位置改由大模型给出替代 token，丢弃其后草稿后交回小模型继续起草。与无损推测解码不同，它允许可控的质量波动，以换取更高的单次大模型调用产出（更优的质量–延迟帕累托前沿）。
 
-*推测级联中block指的是：由某一个模型在一次自回归草稿阶段连续生成的、长度为k的token序列。*
+*推测级联中的草稿片段指小模型在一次自回归起草阶段连续生成的长度为 $\gamma$ 的候选 token 序列。*
 
-> 推理级联和级联解码有相似的思路，前者处理对象是`block`，而后者处理的是`token`。
+> 推测级联和传统 token 级联解码的核心区别在于：前者借助小模型一次起草 $\gamma$ 个候选 token 并由大模型并行打分来执行逐 token 延迟判定，从而消除传统级联的串行等待。
 
-**举例说明推理级联的使用**
+**举例说明推测级联的使用**
 假设问题为：**“Datawhale 成立的时间是什么时候？”**
 
-1. **小模型草拟起步** 小模型快速生成候选block，例如：`[Datawhale, 成立, 时间, 于, …]`，相当于一次性block作为草稿。
-2. **大模型验证** 大模型对该block做前向计算判断其可接受性，而不是逐token强制生成。
-3. **递延规则判定**
+1. **小模型草拟起步** 小模型快速起草一段候选 token 序列，例如：`[Datawhale, 成立, 时间, 于, …]`。
+2. **大模型并行打分** 大模型对该段候选序列做一次并行前向计算，得到每个位置的大模型概率分布。
+3. **逐 token 延迟规则判定**
 
-   - **接受**：小模型生成的block被认为可靠 → 继续生成下一个block。
-   - **拒绝**：小模型block被认为不可靠 → 由大模型重生成该block，并由小模型继续生成后续block同时大模型继续验证。
+   - **接受**：若该位置按延迟规则判定小模型草稿可接受 → 保留该 token 并继续检查下一位置（若全部接受，还可额外由大模型产出下一个 token）。
+   - **延迟（拒绝）**：若在某位置判定小模型预测不可靠 → 仅在该位置改由大模型输出替代 token，丢弃其后草稿，随后交回小模型从该位置继续起草下一段候选序列。
 
 4. **迭代生成**
-该过程不断循环，直到生成完整答案，保证最终输出由大模型兜底，而小模型尽量完成可接受生成。
+该过程不断循环，直到生成完整答案，通过调节延迟阈值在生成质量与加速比之间取得灵活平衡。
 
-> **优势说明**：这种“小模型起草 + 大模型验证 + 回退”的方法非常灵活，递延规则可针对不同场景定制。例如可以优先保证重要信息由大模型审核，而非关键位置由小模型直接生成，从而在**提升推理速度的同时保持答案质量**。
+> **优势说明**：这种“小模型起草 + 大模型并行打分 + 逐 token 延迟回退”的方法非常灵活，延迟规则可针对不同场景定制，在可控质量变化的前提下进一步提升平均每次大模型调用生成的 token 数。
 
 <div align="center">
   <img src="./images/10-16-大模型与小模型协作效果.png" alt="大模型与小模型协作效果" width="800">
   <p><em>图 16. 大模型与小模型协作效果</em></p>
 </div>
 
-*图10.14中推测级联变体（蓝色和橙色）在数学推理和总结任务中，相较于标准推测解码（绿色星）实现了更好的质量与延迟权衡*
+*图 16 中推测级联变体（蓝色和橙色）在数学推理和总结任务中，相较于标准推测解码（绿色星）实现了更好的质量与延迟权衡*
 
-根据上图可以分析到，在相同token产生的速度情况下，大小模型协作的方法在token预测准确度、内容顺序一致性评估明显更好，证明这种方法的有效性，也为加速LLM推理提供了一种新的思路。
+从图 16 可以看出，在 GSM8K（纵轴为答案准确率 Accuracy）和 CNN/Daily Mail 摘要（纵轴为 ROUGE-L）两项任务上，相比标准推测解码（绿色星），推测级联变体（蓝色与橙色曲线）可以在保持相近甚至略高任务质量的前提下，提高每次调用大模型生成的平均 token 数，实现更灵活的质量–延迟权衡。
 
-> `Speculative Decoding` 是当前许多 LLM 推理框架采用的重要优化技术，例如 vLLM、DSpark、JetSpec 等。一个值得思考的问题是：为什么在相同的推理场景下，小模型生成一个 token 的速度通常比大模型更快，计算成本也更低？这个问题可以从**生成一个 token 所需的计算量与内存访问开销**进行分析。
+> `Speculative Decoding` 已被 vLLM、SGLang、TensorRT-LLM 等主流 LLM 推理框架广泛支持，同时学术与工业界也在持续提出新的推测解码方法（例如 DSpark、JetSpec 等）。一个值得思考的问题是：为什么在相同的推理场景下，小模型生成一个 token 的速度通常比大模型更快，计算成本也更低？这个问题可以从**生成一个 token 所需的计算量与内存访问开销**进行分析。
 >
 > 模型在生成 token 的过程中，需要依次经过所有 Transformer Layer 完成一次前向计算。因此，模型规模越大，每生成一个 token 所需的计算量和内存访问成本通常也越高。为了便于理解，下面以一个简化模型为例进行估算：假设模型共有 **25个Transformer Layer**，隐藏维度为 **128**，采用 **16个Head**（即每个 Head 的维度为**8**），数据类型为 **FP8（1 Byte）**。那么，仅考虑每层隐藏状态的读写，其数据量计算的内存开销约为：
 >
@@ -994,13 +995,13 @@ Google团队在分析推测解码与级联解码两种策略时发现：推测�
 >
 > 实际推理过程中，每层还需要读取 Attention、MLP 等模块的大量模型权重并访问 KV Cache，因此真实内存访问量会远高于上述估算的 Activation，*并且会随着 LLM 的模型扩大而增加*。
 >
-> **从计算量来看**，每个 Transformer Layer 主要由 Attention 和 MLP 两部分组成，其计算复杂度可近似表示为：
+> **从计算量来看**，对于采用标准 MHA 与 $4d$ 中间维度标准 FFN 的 Transformer Layer，生成一个新 token 时的单层计算量由注意力 4 个线性投影（$8d^2$）、FFN 线性变换（$16d^2$）以及对当前全部 $n$ 个缓存 token 的核心注意力（$QK^\top$ 与 $\text{Attn}\cdot V$ 合计 $4nd$，与 3.2 节 $4BTSD$ 在 $B=1, T=1, S=n$ 时一致）构成，可近似表示为：
 >
-> $$\text{Per Layer FLOPs} \approx 16d^2+2nd $$
+> $$\text{Per Layer FLOPs} \approx 24d^2+4nd $$
 >
 > 其中， $d$ 为隐藏维度， $n$ 为当前上下文长度。因此，该模型生成一个 token 的计算量可近似表示为：
 >
-> $$\text{Total FLOPs} \approx 25\times(16\times128^2+2\times n\times128)$$
+> $$\text{Total FLOPs} \approx 25\times(24\times128^2+4\times n\times128)$$
 >
 > 从上述的简单估算（实际计算量会因采用标准 FFN、SwiGLU、MLA 等不同模型结构而有所差异）可以看出，即使仅生成一个 token，也需要依次完成所有 Transformer Layer 的前向计算，并不断读取模型权重、访问 KV Cache 等数据。随着模型参数规模不断增大，每个 token 所需的计算量和内存访问量都会相应增加，因此推理延迟也会随之上升。这也是在相同硬件条件下，大模型生成 token 通常比小模型更慢的重要原因之一。
 
@@ -1016,23 +1017,18 @@ Google团队在分析推测解码与级联解码两种策略时发现：推测�
 
 DeepSeek-V3的MTP并不是**使用多个独立输出头基于同一个backbone hidden representation并行预测未来token**，而是采用**按时间顺序预测深度递进的级联式结构**——后续预测深度会基于前一阶段演化得到的预测表示（stage representation）继续进行条件化建模。
 
-*Tips：这种递进过程发生在连续隐表示空间中，而不是显式地将前一步生成的`离散token`再输入模型进行自回归的rollout。因此，MTP保留的是预测深度之间在多时间的隐表示层面条件依赖关系，而非传统自回归sampling意义下的token-level rollout。*
+*Tips：这种递进同时结合了上一预测深度的隐表示 $h_i^{k-1}$ 与错位离散 token 的嵌入 $\text{Emb}(t_{i+k})$，经 RMSNorm 拼接与线性投影后送入单个轻量 Transformer 块（见图 17，对应 DeepSeek-V3 技术报告 Eq. 21：$h'^k_i = M_k[\text{RMSNorm}(h_i^{k-1});\, \text{RMSNorm}(\text{Emb}(t_{i+k}))]$）。训练时 $t_{i+k}$ 来自真实标签序列，推理用作推测草稿时则来自上一深度预测的离散 token；它与主模型完整自回归 rollout 的区别在于每步只需经过一个轻量 MTP 模块，而无需重新运行整个主干网络。*
 
 **DeepSeek MTP vs Traditional Parallel MTP：**
 
 ```text
-DeepSeek Sequential MTP              | Traditional Parallel MTP
-h_t                                  | same hidden representation h_t
- ↓                                   |   ├── predict x_{t+1} (token1)
-stage1 representation                |   ├── predict x_{t+2} (token1, token2)
- ↓ predict x_{t+1}                   |   ├── predict x_{t+3} (token1, token2, token3)
- ↓                                   |   └── ...
-stage2 representation                |
- ↓ predict x_{t+2}                   |
- ↓                                   |
-stage3 representation                |
- ↓ predict x_{t+3}                   |                           
-...                                  |
+DeepSeek Sequential MTP                          | Traditional Parallel MTP
+h_t (Main Model) → predict x_{t+1}               | same hidden representation h_t
+ ↓ concat Emb(x_{t+1}) → MTP Module 1            |   ├── Head 1: predict x_{t+1} (independent)
+h^1_t → predict x_{t+2}                          |   ├── Head 2: predict x_{t+2} (independent)
+ ↓ concat Emb(x_{t+2}) → MTP Module 2            |   ├── Head 3: predict x_{t+3} (independent)
+h^2_t → predict x_{t+3}                          |   └── ...
+...                                              |
 ```
 
 <div align="center">
@@ -1063,7 +1059,7 @@ stage3 representation                |
   <p><em>图 19. 草案模型协作示意图</em></p>
 </div>
 
-在Gemma 4中，draft model会在target model提供的上下文状态（如共享的KV Cache或部分中间激活状态）的条件基础上自主预测未来多个token，然后再由target model对这些“草稿”token序列进行验证。target model会接受其中与自身预测一致的前缀；若出现不一致，则从第一个不匹配的位置恢复target model的正常自回归解码。
+在Gemma 4中，draft model会在target model提供的上下文状态（如共享的KV Cache或部分中间激活状态）的条件基础上自主预测未来多个token，然后再由target model对这些“草稿”token序列进行并行验证。target model 按修正拒绝采样规则（贪心模式下为 argmax 一致）接受最长有效前缀，并在首个被拒绝位置利用本次并行前向的结果补采一个替代 token（若全部接受则额外生成一个 token），随后再交由 draft model 继续起草下一组候选 token。
 
 考虑KV Cache情况，Transformer（层数为 $N_{layers}$ ）生成单token的主要计算开销通常仍近似与模型层数与hidden dimension（ $d$ ）成正相关，其复杂度可近似写为：
 
@@ -1071,18 +1067,20 @@ $$O(N_{layers}\cdot d^2)$$
 
 因此，不直接让target model自身完成多个token rollout，是因为大参数模型逐token生成的计算成本较高。对于具有更多层数与更大隐藏层维度的target model，其单token推理成本通常远高于参数较小的draft model。结合`推测解码 + MTP` ，Gemma 4能够显著提升LLM的整体推理速度。
 
-除了刚才提到的改进以外，还有当词表权重规模较大时完整矩阵乘法运算与softmax计算会带来较高的计算与内存带宽开销。为了进一步降低这一部分成本，Gemma 4的推理系统结合了基于词表分块与候选筛选的优化思路，其核心思想包括：
+除了刚才提到的改进以外，当词表规模较大（如 262,144 个 token）时，轻量 draft model 最后的完整 LM Head 矩阵乘法与 softmax 会成为显著的计算与内存带宽瓶颈（见图 20）。
 
 <div align="center">
-  <img src="./images/10-20-draft model优化处理.png" alt="draft model优化处理" width="800">
-  <p><em>图 20. draft model优化处理</em></p>
+  <img src="./images/10-20-draft model优化处理.png" alt="轻量 Draft Model 中大词表 LM Head 矩阵乘法的计算瓶颈" width="800">
+  <p><em>图 20. 轻量 Draft Model 中大词表 LM Head 矩阵乘法的计算瓶颈</em></p>
 </div>
 
-- 将大规模词表通过聚类的方法划分为多个候选词表分块，提取相应的embedding representation；
-- 根据当前的logits，对不同词表分块计算候选得分；
-- 仅在得分较高的候选词表分块上执行后续矩阵乘法运算与softmax计算，从而减少完整词表计算带来的开销。
+针对这一瓶颈，Gemma 4 在 **E2B 与 E4B 两款边缘端小模型**的草稿模型中额外引入了基于词表聚类与候选筛选的高效 LM Head 优化，其核心思想包括：
 
-因此，Gemma 4的整体推理加速并不仅仅依赖speculative decoding、draft model与KV Cache共享，还结合了高效词表分块与候选筛选优化。
+- 预先将大规模词表（262,144 个 token）的 embedding 通过聚类划分为多个词表簇，并为每个簇提取代表性的质心向量；
+- 推理时先用草稿模型输出的**隐藏状态（hidden state）**与规模小得多的簇质心矩阵相乘，计算各词表簇的候选得分；
+- 仅在得分最高的少量候选簇内，将隐藏状态与对应子词表 embedding 执行精确的矩阵乘法与 softmax 得到最终 token logits，从而大幅削减完整词表投影带来的计算与带宽开销。
+
+因此，Gemma 4 的推理加速以 speculative decoding、轻量 draft model 与上下文状态共享为核心；对于 E2B/E4B 等边缘端小模型，还进一步结合了基于词表聚类与候选筛选的高效 LM Head 优化。
 
 ## 6 总结与测试题
 
@@ -1134,5 +1132,9 @@ $$
 - [speculators](https://github.com/vllm-project/speculators)
 - [Transformer](https://www.bilibili.com/video/BV1TZ421j7Ke/?spm_id_from=333.1387.search.video_card.click&vd_source=17b9d3dcea2f2934b89c09ac53cc1d64)
 - [自回归Transformer](https://jax-ml.github.io/scaling-book/inference/)
-- [Transformer变体比如GQA、MHA、MLA、稀疏注意力机制、DSA等](https://github.com/xuhu0115/CS336-Chinese-co-construction/blob/main/docs/chapter4/chapter4_%E7%AC%AC%E5%9B%9B%E7%AB%A0%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B%E6%9E%B6%E6%9E%84%E5%92%8C%E8%AE%AD%E7%BB%83%E7%9A%84%E6%8A%80%E6%9C%AF%E7%BB%86%E8%8A%82.md)
-- [推测解码](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)
+- [Transformer变体比如MQA、GQA、MLA、稀疏注意力机制、DSA等](https://github.com/xuhu0115/CS336-Chinese-co-construction/blob/main/docs/chapter4/chapter4_%E7%AC%AC%E5%9B%9B%E7%AB%A0%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B%E6%9E%B6%E6%9E%84%E5%92%8C%E8%AE%AD%E7%BB%83%E7%9A%84%E6%8A%80%E6%9C%AF%E7%BB%86%E8%8A%82.md)
+- [Speculative Cascades: A Hybrid Approach for Smarter, Faster LLM Inference (Google Research Blog)](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)
+- [Fast Inference from Transformers via Speculative Decoding (Leviathan et al., 2023)](https://arxiv.org/abs/2211.17192)
+- [Accelerating Large Language Model Decoding with Speculative Sampling (Chen et al., 2023)](https://arxiv.org/abs/2302.01318)
+- [DSpark (arXiv:2607.05147)](https://arxiv.org/abs/2607.05147)
+- [JetSpec (arXiv:2606.18394)](https://arxiv.org/abs/2606.18394)
