@@ -244,7 +244,7 @@ class TC_MoE(nn.Module):
 
 </details>
 
-**完整运行脚本见 [Top-K TC](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Top-K%20TC.py)。**
+**完整运行脚本见 [Top-K TC](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter5/Top-K%20TC.py)。**
 
 以 `TC_MoE(dim=32, num_experts=10, k=2)` 编码 `"MoE是很强大的机制！"` 与 `"专家混合模型非常高效。"`，每条样本补齐至 33 字节，共 2×33 = 66 个字节级 token。
 
@@ -357,7 +357,7 @@ class EC_MoE(nn.Module):
 
 </details>
 
-**完整运行脚本见 [Top-K EC](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Top-K%20EC.py)。**
+**完整运行脚本见 [Top-K EC](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter5/Top-K%20EC.py)。**
 
 对同样 66 个字节 token 运行 `EC_MoE(dim=32, num_experts=10, k=2)`，0–9 号专家负载均为 2，但大量 token 一次未被选中（如 `'混', '合', '模', '型'` 对应字节）。
 
@@ -996,9 +996,11 @@ class MiniMoELLModel(nn.Module):
         self.vocab_size = vocab_size      # 词汇表大小（含特殊 token）
         self.d_model = d_model            # Token Embedding 维度
 
-        # Token+位置编码
+        # Token+位置编码（采用 std=0.02 常规缩放初始化，避免权重共享时初始 logits 过大导致 softmax 下溢）
         self.tok_emb = nn.Embedding(vocab_size, d_model) # Token嵌入层
         self.pos_emb = nn.Embedding(4096, d_model)        # 可学习的位置编码，最大上下文窗口长度限制为4096
+        nn.init.normal_(self.tok_emb.weight, std=0.02)
+        nn.init.normal_(self.pos_emb.weight, std=0.02)
 
         # Transformer层
         self.layers = nn.ModuleList()
@@ -1045,7 +1047,7 @@ class MiniMoELLModel(nn.Module):
 
 > **为何在 `lm_head` 前加最终 LayerNorm？** Pre-LN 残差主干经多层累加后激活尺度易漂移；末端归一化统一各 token 的特征分布，既能支持更大学习率，也有助于 `lm_head` 稳定映射至词表 logits。
 
-**完整可运行脚本见 [Mini LLM+MoE](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Mini%20LLM%2BMoE.py)。**
+**完整可运行脚本见 [Mini LLM+MoE](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter5/Mini%20LLM%2BMoE.py)。**
 
 ---
 
@@ -1156,8 +1158,8 @@ DeepSeekMoE、DeepSeek-V3 等模型惯例在前几层保留 Dense FFN，以规�
 - [Nemotron 3 Super 120B A12B](https://arxiv.org/abs/2604.12374)
 - [Kimi团队基于KDA实现的Kimi linear 48B A3B model](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/blob/main/modeling_kimi.py)
 - [FlashAttention 优化 Attention Kernel 提升 GPU 利用率、PagedAttention 改进 KV Cache 内存管理](https://datawhalechina.github.io/diy-llm/chapter6/chapter6_%E7%AC%AC%E5%85%AD%E7%AB%A0GPU%E5%92%8CGPU%E7%9B%B8%E5%85%B3%E7%9A%84%E4%BC%98%E5%8C%96.html)
-- [Top-K TC](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Top-K%20TC.py)
-- [Top-K EC](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Top-K%20EC.py)
+- [Top-K TC](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter5/Top-K%20TC.py)
+- [Top-K EC](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter5/Top-K%20EC.py)
 - [辅助负载均衡](https://yangyutu.github.io/llm_book.github.io/docs/chapter_LLM_arch/LLM_moe_sparse_architectures.html)
 - [容量控制 + expert capacity + overflow机制](https://mljourney.com/mixture-of-experts-moe-routing-algorithms-for-sparse-llms)
 - [动态、无辅助损失的负载均衡](https://www.emergentmind.com/papers/2408.15664)
@@ -1165,5 +1167,5 @@ DeepSeekMoE、DeepSeek-V3 等模型惯例在前几层保留 Dense FFN，以规�
 - [改进专家结构、路由机制](https://arxiv.org/abs/2511.10971)
 - [Hash Layers for Large Sparse Models (Roller et al., 2021)](https://arxiv.org/abs/2106.04426)
 - [LSH-MoE: Communication-efficient MoE Training via LSH (Nie et al., 2024)](https://proceedings.neurips.cc/paper_files/paper/2024/file/61674667d642ae52f6bb281bea90ee29-Paper-Conference.pdf)
-- [Mini LLM+MoE](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Mini%20LLM%2BMoE.py)
+- [Mini LLM+MoE](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter5/Mini%20LLM%2BMoE.py)
 - [DeepSeek V4则直接在浅层引入了3层Hash MoE（非学习路由）替代以往Dense层](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/config.json)

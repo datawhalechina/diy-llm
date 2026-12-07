@@ -34,8 +34,8 @@ class ByteTokenizer:
         encs = [self.encode(t) for t in texts]
         maxlen = max(len(x) for x in encs) if pad_to is None else pad_to
         pad = self.pad
-        arr = [x + [pad] * (maxlen - len(x)) for x in encs]
-        lengths = torch.LongTensor([len(x) for x in encs])
+        arr = [x[:maxlen] + [pad] * max(0, maxlen - len(x)) for x in encs]
+        lengths = torch.LongTensor([min(len(x), maxlen) for x in encs])
         return torch.LongTensor(arr), lengths
 
 # 简单自注意力
@@ -210,9 +210,11 @@ class MiniMoELLModel(nn.Module):
         self.vocab_size = vocab_size
         self.d_model = d_model
 
-        # Token+位置编码
+        # Token+位置编码（采用 std=0.02 常规缩放初始化，避免权重共享时初始 logits 过大导致 softmax 下溢）
         self.tok_emb = nn.Embedding(vocab_size, d_model)
         self.pos_emb = nn.Embedding(4096, d_model)
+        nn.init.normal_(self.tok_emb.weight, std=0.02)
+        nn.init.normal_(self.pos_emb.weight, std=0.02)
 
         # Transformer层
         self.layers = nn.ModuleList()
@@ -290,9 +292,8 @@ if __name__ == "__main__":
         logits = model(token_ids, mask=pad_mask)  # [B, T, V]
         print("Logits shape:", logits.shape)
 
-        # Top-5示例
-        probs_last = F.softmax(logits[0,lengths[0]-1], dim=-1)
-        top5 = torch.topk(probs_last, 5)
+        # Top-5示例（直接基于 logits 取 topk，避免极端概率下溢平局）
+        top5 = torch.topk(logits[0, lengths[0] - 1], 5)
         print("第一个样本最后位置Top-5 token id:", top5.indices.cpu().tolist())
 
         # 批量 LLM 性能评估
@@ -304,27 +305,24 @@ if __name__ == "__main__":
         pad_id = tokenizer.pad
 
         for b, length in enumerate(lengths):
-            # 去掉BOS，并对真实长度裁剪
-            input_ids = token_ids[b, :length-1]   # [T-1]
-            target_ids = token_ids[b, 1:length]   # 预测下一个 token
+            # 构造自回归移位对齐：input 保留至倒数第 2 个 token（含 BOS），target 从第 2 个 token 到 EOS
+            input_ids = token_ids[b, :length - 1]   # [T-1]
+            target_ids = token_ids[b, 1:length]     # 预测下一个 token
 
             out_logits = model(input_ids.unsqueeze(0))  # [1, T-1, V]
-            probs = F.softmax(out_logits, dim=-1)
 
             # 忽略pad
             mask = (target_ids != pad_id)
             valid_len = mask.sum().item()
             total_tokens += valid_len
 
-            ce_loss = -torch.log(probs[0, torch.arange(length-1), target_ids] + 1e-9)
-            ce_loss = ce_loss * mask
+            ce_loss = F.cross_entropy(out_logits[0], target_ids, reduction="none") * mask
             total_loss += ce_loss.sum().item()
 
             # Top-1、Top-5
-            topk_vals, topk_idx = torch.topk(probs[0], 5, dim=-1)
-            top1_acc += ((topk_idx[:,0] == target_ids) * mask).sum().item()
-            top5_acc += sum([(target_ids[i].item() in topk_idx[i].tolist()) * mask[i].item()
-                             for i in range(length-1)])
+            topk_idx = torch.topk(out_logits[0], 5, dim=-1).indices
+            top1_acc += ((topk_idx[:, 0] == target_ids) * mask).sum().item()
+            top5_acc += (((topk_idx == target_ids.unsqueeze(-1)).any(dim=-1)) * mask).sum().item()
 
             # 每条文本的PPL
             ppl_text = math.exp(ce_loss.sum().item() / max(valid_len,1))
