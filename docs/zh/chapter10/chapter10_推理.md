@@ -80,7 +80,7 @@ Step 4: y4 = f(x1, y1, y2, y3)    ← 必须等待 Step 3 完成
 
 厘清了“训练受限于算力、推理受限于显存与带宽”的定性差异后，下面从核心服务指标出发，沿 Prefill/Decode 数据流与算术强度公式，对推理瓶颈展开定量剖析。
 
-训练是一次性投入，推理则是持续发生的边际成本——OpenAI 每日生成逾 1000 亿词，Cursor 每日产出数十亿行被采纳代码，**推理已成为大模型算力支出的绝对主力**。评估推理性能需关注以下四个互补指标：
+训练是一次性投入，推理则是持续发生的边际成本——OpenAI 每日生成约 1000 亿词，Cursor 每日产出近 10 亿行被采纳代码，**推理已成为大模型算力支出的绝对主力**。评估推理性能需关注以下四个互补指标：
 
 **推理核心指标速查表**
 
@@ -258,7 +258,7 @@ generate_kv_readable(["I", "love"])
 
 面对长上下文下 KV Cache 的显存与带宽压力，业界在注意力结构上主要沿两条路线演进：
 
-- **KV 压缩与稀疏变体**：通过减少 KV 头数、低秩投影或稀疏窗口压低缓存规模，例如 [MQA、GQA、MLA、稀疏注意力与 DSA](https://github.com/xuhu0115/CS336-Chinese-co-construction/blob/main/docs/chapter4/chapter4_%E7%AC%AC%E5%9B%9B%E7%AB%A0%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B%E6%9E%B6%E6%9E%84%E5%92%8C%E8%AE%AD%E7%BB%83%E7%9A%84%E6%8A%80%E6%9C%AF%E7%BB%86%E8%8A%82.md)。
+- **KV 压缩与稀疏变体**：通过减少 KV 头数、低秩投影或稀疏窗口压低缓存规模，例如 [MQA、GQA、MLA、稀疏注意力与 DSA](../chapter4/chapter4_第四章语言模型架构和训练的技术细节.md)。
 - **线性与全局混合注意力**：例如 **MiniMax-01** 每 7 层线性注意力（Lightning Attention）插入 1 层全局 Softmax 注意力（共 80 层），以及第 5 章介绍的 **Kimi Linear 的 KDA**。
 
 <div align="center">
@@ -769,7 +769,7 @@ LLaDA 2.0 并非从零训起，而是通过 **Warmup–Stable–Decay（WSD）�
   <p><em>图 15. 不同数据集中的Gemma 2B与Gemma 27B使用的质量与拒绝率曲线图（采样温度 T=1）</em></p>
 </div>
 
-图 15 显示在采样温度 $T=1$ 下，基于 token 级特征的延迟规则（`SpecDecode [Token]`）在同等拒绝率时质量最优（即同等质量下拒绝率更低）。
+图 15 显示在采样温度 $T=1$ 下，基于 token 级特征的延迟规则（`SpecCascade [Token]`，图 15 原图例标为 `SpecDecode [Token]`）在同等拒绝率时质量最优（即同等质量下拒绝率更低）。
 
 基于此，Google 团队融合上述两派提出了**推测级联（Speculative Cascades）**：既保留“小模型自回归起草 $\gamma$ 个候选 token + 大模型一次并行打分”以消除传统级联的串行等待，又将无损拒绝条件放宽为可调的逐 token 延迟规则（deferral rule），以可控质量波动换取更高的单次大模型产出。
 
@@ -935,7 +935,7 @@ $$
 - [speculators](https://github.com/vllm-project/speculators)
 - [Transformer](https://www.bilibili.com/video/BV1TZ421j7Ke/?spm_id_from=333.1387.search.video_card.click&vd_source=17b9d3dcea2f2934b89c09ac53cc1d64)
 - [自回归Transformer](https://jax-ml.github.io/scaling-book/inference/)
-- [Transformer变体比如MQA、GQA、MLA、稀疏注意力机制、DSA等](https://github.com/xuhu0115/CS336-Chinese-co-construction/blob/main/docs/chapter4/chapter4_%E7%AC%AC%E5%9B%9B%E7%AB%A0%E8%AF%AD%E8%A8%80%E6%A8%A1%E5%9E%8B%E6%9E%B6%E6%9E%84%E5%92%8C%E8%AE%AD%E7%BB%83%E7%9A%84%E6%8A%80%E6%9C%AF%E7%BB%86%E8%8A%82.md)
+- [Transformer变体比如MQA、GQA、MLA、稀疏注意力机制、DSA等](../chapter4/chapter4_第四章语言模型架构和训练的技术细节.md)
 - [Speculative Cascades: A Hybrid Approach for Smarter, Faster LLM Inference (Google Research Blog)](https://research.google/blog/speculative-cascades-a-hybrid-approach-for-smarter-faster-llm-inference)
 - [Fast Inference from Transformers via Speculative Decoding (Leviathan et al., 2023)](https://arxiv.org/abs/2211.17192)
 - [Accelerating Large Language Model Decoding with Speculative Sampling (Chen et al., 2023)](https://arxiv.org/abs/2302.01318)
