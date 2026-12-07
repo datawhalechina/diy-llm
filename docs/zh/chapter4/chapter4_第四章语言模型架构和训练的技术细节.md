@@ -69,7 +69,7 @@ $$
 单头注意力每次只能聚焦一种“查询—键—值”关系，难以同时兼顾句法、语义与长程依赖。**多头注意力**将 $d_{\text{model}}$ 拆分为 $h$ 个低维子空间（$d_k = d_{\text{model}}/h$）并行计算再融合，实证上会涌现一定程度的**头特化（head specialization）**：
 
 - **[Voita et al., 2019](https://aclanthology.org/P19-1580/)**：编码器中置信度最高的头往往承担一致的语言学角色。
-- **[Clark et al., 2019](https://aclanthology.org/W19-4808/)**：BERT 中不同头分别关注分隔符、位置偏移、句法依存（如直接宾语、介词宾语）与共指关系。
+- **[Clark et al., 2019](https://aclanthology.org/W19-4828/)**：BERT 中不同头分别关注分隔符、位置偏移、句法依存（如直接宾语、介词宾语）与共指关系。
 
 **多头注意力的计算流程与原始参数**
 
@@ -214,8 +214,8 @@ $$
 ### 3.1 归一化
 
 <div align="center">
-  <img src="./images/4-6-Per&amp;PostNorm.png" alt="Per&amp;PostNorm" width="800">
-  <p><em>图 6. Per&amp;PostNorm</em></p>
+  <img src="./images/4-6-Per&amp;PostNorm.png" alt="Pre&amp;PostNorm" width="800">
+  <p><em>图 6. Pre&amp;PostNorm</em></p>
 </div>
 
 **归一化位置：Post-LN 与 Pre-LN**
@@ -233,8 +233,8 @@ X = X + \text{Sublayer}(\text{LayerNorm}(X))
 $$
 
 <div align="center">
-  <img src="./images/4-7-post&amp;perNormData.png" alt="post&amp;perNormData" width="800">
-  <p><em>图 7. post&amp;perNormData</em></p>
+  <img src="./images/4-7-post&amp;perNormData.png" alt="Post&amp;PreNormData" width="800">
+  <p><em>图 7. Post&amp;PreNormData</em></p>
 </div>
 
 Pre-LN 即便省去学习率预热（Warm-up），在翻译与 BERT 任务上的收敛表现也常媲美或优于精细预热的 Post-LN（图 7）：
@@ -262,8 +262,8 @@ $$
 $$
 
 <div align="center">
-  <img src="./images/4-35-为什么要RMSNorn.png" alt="为什么要RMSNorn" width="800">
-  <p><em>图 9. 为什么要RMSNorn</em></p>
+  <img src="./images/4-35-为什么要RMSNorn.png" alt="为什么要RMSNorm" width="800">
+  <p><em>图 9. 为什么要RMSNorm</em></p>
 </div>
 
 <div align="center">
@@ -677,8 +677,8 @@ $$
 | **极端宽 FFN** | **8× – 64×** | Gemma 2 27B（**8×**，GeGLU）；T5-11B（**64×**，ReLU，`1,024→65,536`，牺牲表达换单层并行） |
 
 <div align="center">
-  <img src="./images/4-24-FeedFowardRatio.png" alt="FeedFowardRatio" width="800">
-  <p><em>图 30. FeedFowardRatio</em></p>
+  <img src="./images/4-24-FeedFowardRatio.png" alt="FeedForwardRatio" width="800">
+  <p><em>图 30. FeedForwardRatio</em></p>
 </div>
 
 Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361) 中证实（图 30），$d_{\text{ff}}/d_{\text{model}}$ 在 **1–10** 的宽阔区间内损失均接近最优。
@@ -761,8 +761,8 @@ Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs
 大模型预训练多仅遍历数据**单轮**（甚至不足一轮），传统过拟合罕见，因此前沿模型普遍将激活 dropout 设为 **0**（图 35，靠海量数据、梯度裁剪与归一化提供隐式正则），却持续保留**权重衰减（Weight Decay）**。
 
 <div align="center">
-  <img src="./images/4-30-Andriushhenko_exp.png" alt="Andriushhenko_exp" width="800">
-  <p><em>图 36. Andriushhenko_exp</em></p>
+  <img src="./images/4-30-Andriushhenko_exp.png" alt="Andriushchenko_exp" width="800">
+  <p><em>图 36. Andriushchenko_exp</em></p>
 </div>
 
 **权重衰减的真实角色：优化器动力学而非防过拟合**
@@ -787,7 +787,7 @@ Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs
 
 ### 5.1 z-loss 技术：解决输出层的 Softmax
 
-**z-loss** 由 Google 在 PaLM 中命名，通过惩罚输出层 Softmax 归一化因子 $Z = \sum_{i=1}^{V} \exp(z_i)$ 迫使 $Z \approx 1$（即 $\log Z \approx 0$）：
+**z-loss** 源于 Google 的 Mesh-TensorFlow 代码库并在 ST-MoE 与 PaLM 中推广，通过惩罚输出层 Softmax 归一化因子 $Z = \sum_{i=1}^{V} \exp(z_i)$ 迫使 $Z \approx 1$（即 $\log Z \approx 0$）：
 
 $$
 \mathcal{L}_{\text{z-loss}} = \lambda \cdot \log^2 Z
@@ -890,8 +890,8 @@ NVIDIA 团队（Rybakov et al., 2024）训练 **0.2T tokens**（困惑度 95% CI
 ## 参考资料
 
 - [Attention Is All You Need — Vaswani et al., 2017](https://arxiv.org/abs/1706.03762)
-- [Are Sixteen Heads Really Better than One? — Voita et al., 2019](https://aclanthology.org/P19-1580/)
-- [What Does BERT Look At? An Analysis of BERT's Attention — Clark et al., 2019](https://aclanthology.org/W19-4808/)
+- [Analyzing Multi-Head Self-Attention: Specialized Heads Do the Heavy Lifting, the Rest Can Be Pruned — Voita et al., 2019](https://aclanthology.org/P19-1580/)
+- [What Does BERT Look At? An Analysis of BERT's Attention — Clark et al., 2019](https://aclanthology.org/W19-4828/)
 - [Layer Normalization — Ba, Kiros & Hinton, 2016](https://arxiv.org/abs/1607.06450)
 - [Deep Residual Learning for Image Recognition — He et al., 2016](https://openaccess.thecvf.com/content_cvpr_2016/html/He_Deep_Residual_Learning_CVPR_2016_paper.html)
 - [Approximation by Superpositions of a Sigmoidal Function — Cybenko, 1989](https://doi.org/10.1007/BF02551274)
