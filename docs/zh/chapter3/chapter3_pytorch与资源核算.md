@@ -1006,7 +1006,7 @@ $$\text{算术强度} = \frac{\text{FLOPs}}{\text{Bytes}} \quad (\text{每搬运
 
 <div align="center">
   <img src="./images/3-13-Roofline分析.png" alt="Roofline 分析" width="800">
-  <p><em>图 14. Roofline 分析</em></p>
+  <p><em>图 13. Roofline 分析</em></p>
 </div>
 
 Roofline 图直观刻画算术强度（X 轴）与可达性能（Y 轴）的关系：每条折线对应一种“峰值算力 + 内存带宽”硬件配置（图中两条折线展示了同峰值下 $BW_1 < BW_2$ 的差异，带宽越高斜线越靠上、拐点越靠左）；**拐点（kink）**即加速器强度，左侧为斜坡状 memory-bound 区，右侧为水平 compute-bound 天花板。
@@ -1054,7 +1054,7 @@ $$\frac{\text{实际 FLOP/s}}{\text{峰值 FLOP/s}} \le \min\!\left(1,\ \frac{\t
 - [Mixed Precision Training (2017)](https://arxiv.org/pdf/1710.03740.pdf) — 混合精度训练奠基论文
 - [FP8 Formats for Deep Learning (2022)](https://arxiv.org/pdf/2209.05433.pdf) — FP8 标准化论文
 - [NVFP4 Introduction (2025)](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/) — NVIDIA 4 位浮点介绍
-- [Nemotron 3 Super (2026)](https://research.nvidia.com/labs/nemotron/files/NVIDIA-Nemotron-3-Super-Technical-Report.pdf) — 首个 NVFP4 训练的大模型
+- [Nemotron 3 Super (2026)](https://research.nvidia.com/labs/nemotron/files/NVIDIA-Nemotron-3-Super-Technical-Report.pdf) — Nemotron 3 系列首个原生 NVFP4 预训练开源大模型（120B-A12B）
 - [FP8 Primer (NVIDIA)](https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html) — FP8 入门指南
 - [Einops Tutorial](https://einops.rocks/1-einops-basics/) — Einops 官方教程
 - [H100 Datasheet](https://resources.nvidia.com/en-us-gpu-resources/h100-datasheet-24306) — NVIDIA H100 规格表
