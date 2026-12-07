@@ -184,7 +184,7 @@ def _shape_reward(self, rewards, responses, logprobs, ref_logprobs):
     return dict(shaped_rewards=shaped_rewards, non_score_rewards=non_score_rewards, kl=kl)
 ```
 
-> **实现注记**：此处用 `clamp(logp - ref_logp, min=0)` 截断负值，可避免单 token 出现“负惩罚（变相鼓励偏离）”，但会略微高估真实 KL；后文 GRPO 将改用既非负又无偏的 Schulman $k_3$ 估计器。
+> **实现注记**：此处用 `clamp(logp - ref_logp, min=0)` 截断负值，可避免单 token 出现“负惩罚（变相鼓励偏离）”，但引入了显著的正向偏差——当策略接近参考模型时，其期望退化为一阶全变差距离 $\mathrm{TV}(\pi_\theta, \pi_{\text{ref}}) = O(\sqrt{D_{\text{KL}}})$ 而非二阶 $D_{\text{KL}}$，在典型小 KL 区间可高估真实 KL 数倍乃至一个数量级；后文 GRPO 将改用既非负又无偏的 Schulman $k_3$ 估计器。
 
 **2. 广义优势估计（`_estimate_advantage`）**
 
@@ -680,7 +680,7 @@ $$
 
 答对（$\hat{A}_{i,t} > 0$）时短回复获得更大正向梯度（偏好简洁），答错（$\hat{A}_{i,t} < 0$）时长回复的负梯度反而被拉长稀释，从而诱导“**越错越长**”。
 
-Dr. GRPO 直接移除 $\frac{1}{|o_i|}$ 与 $\frac{1}{\text{std}}$，得到无偏改进目标（省略 KL 项简写如下，其中 $r_{i,t}(\theta)$ 为新旧策略概率比）：
+Dr. GRPO 直接移除 $\frac{1}{|o_i|}$ 与 $\frac{1}{\text{std}}$（且原论文在规则型 RLVR 实验中进一步将 KL 系数设为 $\beta = 0$、省去参考模型），得到无偏改进目标（其中 $r_{i,t}(\theta)$ 为新旧策略概率比）：
 
 $$
 \mathcal{J}_{\text{Dr.GRPO}}(\theta)
@@ -900,7 +900,7 @@ $$
 | --- | --- | --- | --- |
 | **PPO** | 需独立 Value Model + GAE | 融入每 token 塑形奖励 $-\beta \cdot \text{KL}$ + 概率比裁剪 | 通用成熟，但显存近似翻倍、工程调参复杂 |
 | **GRPO** | 无价值网络；组内 z-score 优势 | 目标函数显式叠加逐 token Schulman $k_3$ KL 惩罚 | 轻量化契合 RLVR，但存在长度（$1/\lvert o_i \rvert$）与难度（$1/\text{std}$）偏差 |
-| **Dr. GRPO** | 无价值网络；组内去均值优势（去 $1/\text{std}$） | 同 GRPO，并移除逐序列长度归一化项 $1/\lvert o_i \rvert$ | 修正“越错越长”与极端难度过加权，提升 token 效率 |
+| **Dr. GRPO** | 无价值网络；组内去均值优势（去 $1/\text{std}$） | 原论文 RLVR 配方设 $\beta = 0$ 省去 KL 项（如需约束亦可兼容 $k_3$） | 同时移除逐序列长度归一化 $1/\lvert o_i \rvert$，修正“越错越长”与极端难度过加权 |
 | **Kimi k1.5 OMD** | 无价值网络；组内去均值基线（$r - \bar{r}$） | 平方对数比正则 $\frac{\tau}{2}\big(\log \frac{\pi_\theta}{\pi_{\theta_i}}\big)^2$ | 以在线镜像下降逼近闭式最优策略，配长度奖励抑过度思考 |
 
 **采样、验证器与 Scaling 结果**
