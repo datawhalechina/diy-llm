@@ -76,7 +76,7 @@ Banko & Brill 这篇发表在 ACL 2001 上的经典的 NLP 论文[《Scaling to 
 
 Kolachina 等人发表在 ACL 2012 上的一项研究[《Prediction of Learning Curves in Machine Translation》](https://aclanthology.org/P12-1003.pdf)，它验证了 **“数据量”与“模型性能”之间存在可预测的数学关系（特别是幂律关系）** 。研究团队使用了当时主流的 Moses 统计机器翻译系统，在 30 种不同的语言对和领域组合（如英语-德语、英语-西班牙语新闻等）上进行了大规模实验。他们尝试用不同的数学公式来拟合“训练数据量 (x)”与“翻译质量 (y, BLEU分数)”之间的关系。
 
-指数簇：$Exp_{3}$, $Exp_{4}$, $ExpP_{4}$
+指数簇：$\text{Exp}_{3}$, $\text{Exp}_{4}$, $\text{ExpP}_{3}$
 幂律簇：$Pow_3$, $Pow_4$
 对数簇：$ILog2$
 
@@ -90,8 +90,8 @@ Kolachina 等人发表在 ACL 2012 上的一项研究[《Prediction of Learning 
 </div>
 
 <div align="center">
-  <img src="./images/9-4-幂律学习曲线示意图.png" alt="神经机器翻译学习曲线" width="800">
-  <p><em>图 7. 神经机器翻译学习曲线</em></p>
+  <img src="./images/9-4-幂律学习曲线示意图.png" alt="三阶段幂律学习曲线示意图" width="800">
+  <p><em>图 7. 三阶段幂律学习曲线示意图（Hestness et al., 2017）</em></p>
 </div>
 
 Hestness（2017） 等人在[《Deep Learning Scaling is Predictable, Empirically》](https://arxiv.org/abs/1712.00409) 中，进行了最早的大规模神经网络缩放定律研究。他们发现，在机器翻译、语言建模、语音识别等多个任务中，模型性能都遵循一个可预测的幂律关系。他们还提出了著名的“三阶段”学习曲线：
@@ -120,7 +120,7 @@ OpenAI 在[《Scaling Laws for Neural Language Models》](https://arxiv.org/abs/
   <p><em>图 9. 随着模型规模、数据集规模和训练所用计算资源的增加，语言建模性能稳步提升</em></p>
 </div>
 
-通常我们假设训练数据和测试数据分布是一样的。但即使训练数据和测试数据不同源（例如用 Common Crawl 训练，用 Wikipedia 测试），缩放定律依然成立。
+通常我们假设训练数据和测试数据分布是一样的。但即使训练数据和测试数据不同源（例如在 WebText2 上训练，在 Wikipedia、Books 或 Common Crawl 上测试），缩放定律依然成立。
 
 <div align="center">
   <img src="./images/9-7-训练数据和测试数据不同源下的缩放定律.png" alt="训练数据和测试数据不同源下的缩放定律" width="800">
@@ -136,8 +136,8 @@ OpenAI 在[《Scaling Laws for Neural Language Models》](https://arxiv.org/abs/
 下图展示了误差从 Best Guess Error（最佳猜测误差）到不可约误差。
 
 <div align="center">
-  <img src="./images/9-4-幂律学习曲线示意图.png" alt="神经机器翻译学习曲线" width="800">
-  <p><em>图 11. 神经机器翻译学习曲线</em></p>
+  <img src="./images/9-4-幂律学习曲线示意图.png" alt="从最佳猜测误差到不可约误差的幂律学习曲线示意图" width="800">
+  <p><em>图 11. 从最佳猜测误差到不可约误差的幂律学习曲线示意图</em></p>
 </div>
 
 - 在最佳猜测误差，此时模型的表现等同于“瞎猜”（比如在分类任务中，总是预测出现频率最高的那个类别）。在这个阶段，增加少量数据对性能几乎没有帮助；
@@ -159,7 +159,7 @@ OpenAI 在[《Scaling Laws for Neural Language Models》](https://arxiv.org/abs/
 
 横轴代表训练模型所用的数据量（token的数量），纵轴代表模型在测试集上的损失值（Loss）。Loss 越低，代表模型预测得越准，性能越好。图中的蓝点是实际实验数据，灰线是拟合的直线。
 
-我们期望误差是单调的，用更多数据训练，误差会下降。但并不知道精确的函数形式，当我们说是幂律时，意思是在对数空间中是线性的。如果某个关系在对数坐标下是线性的，意味着存在一个多项式来表达 x 轴和 y 轴之间的关系。但为什么是多项式的？下面通过两个示例来解答。
+我们期望误差是单调的，用更多数据训练，误差会下降。但并不知道精确的函数形式，当我们说是幂律时，意思是在对数空间中是线性的。如果某个关系在双对数坐标下是线性的，意味着 x 轴和 y 轴之间存在幂律（Power Law，即 $y = c x^{-\alpha}$ 形式的幂函数）关系。但为什么误差会按幂律衰减？下面通过两个示例来解答。
 
 **示例1：均值估计**
 
@@ -171,23 +171,23 @@ OpenAI 在[《Scaling Laws for Neural Language Models》](https://arxiv.org/abs/
 
 $$\mathbb{E}[(\hat{\mu} - \mu)^2] = \frac{\sigma^2}{n}$$
 
-我们发现误差与样本数量 $n$ 成反比。分母是 $n$，意味着**样本量 $n$ 越大，误差越小**。从“多项式视角”看，原误差$Error = \frac{\sigma^2}{n} = {\sigma^2}*n^{-1}$，属于 n 的 −1 次多项式。
+我们发现误差与样本数量 $n$ 成反比。分母是 $n$，意味着**样本量 $n$ 越大，误差越小**。从幂律视角看，原误差 $\text{Error} = \frac{\sigma^2}{n} = \sigma^2 n^{-1}$，属于指数为 $-1$ 的幂函数。
 
 对误差公式两边取对数：
 $\log(Error)=-\log(n)+2\log(\sigma)$
 
 如果你画一个坐标图，横轴是 $\log n$（数据量的对数），纵轴是 $\log(Error)$（误差的对数）。你会得到一条**直线**，其斜率是 $-1$。这解释了为什么在之前的内容（如 Kaplan 2020）中，我们在双对数坐标系下看到的是直线。
 
-通用情况，scaling law 的斜率为 $1/n^\alpha$，其中$\sigma > 0$ 是斜率参数（决定误差随 n 下降的速度）。
+通用情况下，scaling law 的误差衰减速率为 $1/n^\alpha$（在双对数坐标系中斜率为 $-\alpha$），其中 $\alpha > 0$ 是缩放指数（决定误差随 $n$ 下降的速度）。
 
-经典统计模型（如线性回归）的误差衰减速率通常是 $1/n$（即 $\alpha=1$）。但神经网络的缩放指数通常要小得多，在不同的任务中，查看缩放的斜率。机器翻译中是-0.13，语音是 -0.3，语言模型是 -0.095。这些比 $1/n^\alpha$ 的速率慢得多。为什么呢？
+经典统计模型（如参数维数固定的线性回归）的误差衰减速率通常是 $1/n$（即 $\alpha=1$）。但神经网络的缩放指数通常要小得多，在不同的任务中，双对数图上的斜率在机器翻译中约为 $-0.13$，语音约为 $-0.30$，语言模型约为 $-0.095$。这些都比 $1/n$（$\alpha = 1$）的速率慢得多。为什么呢？
 
 <div align="center">
   <img src="./images/9-10-三种不同任务的缩放指数.png" alt="三种不同任务的缩放指数" width="800">
   <p><em>图 13. 三种不同任务的缩放指数</em></p>
 </div>
 
-神经网络是非参数模型，可以拟合任意复杂函数。对于一个 $d$ 维空间中的非参数学习问题，其误差衰减速率近似为 $n^{-1/d}$。这意味着，**缩放定律的指数 $\alpha$ 反映了数据流形的“内在维度”**。指数越小，意味着任务的内在维度越高，学习难度越大。
+神经网络是非参数模型，可以拟合任意复杂函数。对于一个 $d$ 维空间中的非参数学习问题，其均方误差衰减速率随维度 $d$ 增大而变慢（如直方图估计下为 $n^{-2/(d+2)}$，见下方示例；Bahri 等人 2021 的分段线性近似理论中为 $n^{-4/d}$）。这意味着，**缩放定律的指数 $\alpha$ 反映了数据流形的“内在维度”**。指数越小，意味着任务的内在维度越高，学习难度越大。
 
 > 这里的“非参数”不是说没有参数，而是指参数的数量不固定，或者说模型的复杂度可以随着数据量的增加而无限增长。
 
@@ -210,11 +210,11 @@ $\log(Error)=-\log(n)+2\log(\sigma)$
 
 统计学告诉我们，用 $k$ 个样本估算均值，误差（方差）与 $1/k$ 成正比。这里 $k = \sqrt{n}$。所以，**误差（Error） $\approx \frac{1}{\sqrt{n}}$**。
 
-如果不是 2D，而是 $d$ 维空间，上述逻辑依然成立，只是指数变了。在 2D 时，误差是 $n^{-1/2}$；在 $d$ 维时，误差公式推广为：
+如果不是 2D，而是 $d$ 维空间，按照同样的偏差-方差权衡（$\text{Bias}^2 \propto h^2$，$\text{Variance} \propto \frac{1}{nh^d}$），最优方块边长为 $h \propto n^{-1/(d+2)}$。在 2D 时，均方误差是 $n^{-1/2}$；在 $d$ 维时，误差公式推广为：
 
-$$ Error = n^{-1/d} $$
+$$ \text{Error} \propto n^{-2/(d+2)} $$
 
-如果我们把上面的公式取对数（画在双对数图上）$\log(Error) = -\frac{1}{d} \log(n)$，令 $y = \log(Error)$， $x = \log(n)$。这就得到了直线方程：**$y = -\frac{1}{d}x + C$**。
+如果我们把上面的公式取对数（画在双对数图上），令 $y = \log(\text{Error})$，$x = \log(n)$，这就得到了直线方程：**$y = -\frac{2}{d+2}x + C$**（定性结论不变：维度 $d$ 越高，斜率绝对值越小；而在 Bahri 等人的分段线性近似理论中，数据缩放指数为 $\alpha_D \approx 4/d$，图 14 纵轴即为 $4/\alpha_D$）。
 
 [Bahri 等人 (2021) 的研究](https://arxiv.org/pdf/2102.06701)，试图通过实验数据来证明：**Scaling Law 的斜率 $\alpha$ 确实是由数据的内在维度 $d$ 决定的。**
 
@@ -234,11 +234,11 @@ $$ Error = n^{-1/d} $$
 迄今为止的数据缩放：数据集大小与性能有何关系？
 相关问题：数据集组成如何影响性能
 
-在 [OpenAI 的 Scaling Laws 原论文](https://arxiv.org/pdf/2001.08361)中也发现，数据集的组成只影响偏移量（即，y=kx+b中的b），不影响斜率。这意味这，如果你想选择一个好的数据集，不一定非要在超大规模下训练你的模型，可以将模型缩小，在小得多的模型上进行数据选择实验。
+在 [OpenAI 的 Scaling Laws 原论文](https://arxiv.org/pdf/2001.08361)中，模型只在 WebText2 上训练、在不同分布的数据集上测试，发现测试分布的变化主要只影响偏移量（即 $y=kx+b$ 中的 $b$），几乎不影响斜率——迁移到不同分布只付出近似恒定的损失代价。而训练数据的混合组成如何影响缩放定律，则由下文 Hashimoto (2021) 系统研究，这也为在小模型上进行数据配比实验提供了依据。
 
 <div align="center">
-  <img src="./images/9-12-数据组成只影响偏移量.png" alt="数据组成只影响偏移量" width="800">
-  <p><em>图 15. 数据组成只影响偏移量</em></p>
+  <img src="./images/9-12-数据组成只影响偏移量.png" alt="不同测试集分布主要只影响偏移量" width="800">
+  <p><em>图 15. 不同测试集分布主要只影响偏移量</em></p>
 </div>
 
 Hashimoto 2021 在 [Model Performance Scaling with Multiple Data Sources](https://proceedings.mlr.press/v139/hashimoto21a/hashimoto21a.pdf) 论文中，系统研究了数据的构成（Data Composition）如何影响缩放定律。
@@ -281,7 +281,7 @@ Hashimoto 2021 在 [Model Performance Scaling with Multiple Data Sources](https:
 
 $$ D' = U_D + U_D R_D^* (1 - e^{\frac{-R_D}{R_D^*}}) $$
 
-这个公式试图量化“重复数据到底值多少新数据”。$D'$ (Effective data)表示有效数据量，即模型感觉自己学到了多少知识；$U_D$ (Unique tokens)是唯一数据的数量（原始数据集大小）；$R_D$ (Repetition)是重复次数（Epochs）。公式里的第一项 $U_D$ 是基础数据量。第二项包含 $(1 - e^{-x})$ 形式，这是一个典型的**饱和函数**。
+这个公式试图量化“重复数据到底值多少新数据”。$D'$ (Effective data)表示有效数据量，即模型感觉自己学到了多少知识；$U_D$ (Unique tokens)是唯一数据的数量（原始数据集大小）；$R_D$ (Repetition) 是额外重复次数，等于 $\text{Epochs} - 1$（仅训练 1 个 epoch 时 $R_D = 0$，$D' = U_D$）；$R_D^*$ 为重复数据价值衰减的特征常数（论文拟合值约 $15.4$）。公式里的第一项 $U_D$ 是基础数据量。第二项包含 $(1 - e^{-x})$ 形式，这是一个典型的**饱和函数**。
 
 随着重复次数 $R_D$ 增加，这一项会逐渐趋向于一个常数上限。这意味着无论你重复多少次，有效数据量 $D'$ 都有一个天花板，不会无限增长。
 
@@ -293,7 +293,7 @@ $$ D' = U_D + U_D R_D^* (1 - e^{\frac{-R_D}{R_D^*}}) $$
 </div>
 
 图中将数据质量分成了不同等级的“池子”（Pools），E是最高，
-D, C, A, B, F：质量依次递减。右图的绿线(Bucket E only)只用最高质量数据；蓝线 (E+D)混合了次优数据；红/黄线 (E+D+C)：混合了更多普通数据。
+D, C, A, B, F：质量依次递减。右图的绿线（Bucket E only）只用最高质量数据；蓝线（E+D）混合了次优数据；红线（E+D+C）进一步纳入普通数据（在大算力区最优）；黄线（E+D+C+A）则继续放宽并混入了质量更低的 A 桶数据。
 
 上述研究的主要发现是数据选择策略应当随着训练规模（算力预算）的变化而变化。
 - 如果你只是训练一个小模型（或做个Demo），只用最高质量的数据，哪怕数据量少点也没关系
@@ -309,7 +309,7 @@ D, C, A, B, F：质量依次递减。右图的绿线(Bucket E only)只用最高�
 
 ---
 
-### 3.2 数据 vs. 模型大小
+### 3.2 模型大小/架构 vs. 性能
 
 缩放定律同样适用于模型大小。通过在小规模上比较不同架构或超参数的缩放曲线，可以预测其在大规模下的表现。
 
@@ -322,7 +322,7 @@ D, C, A, B, F：质量依次递减。右图的绿线(Bucket E only)只用最高�
   <p><em>图 19. 不同参数规模下Transformer 和 LSTM 性能的对比</em></p>
 </div>
 
-Transformer 的曲线始终在 LSTM 的下方，且存在一个恒定的偏移。在对数坐标系中，这意味着 Transformer 在同等参数量下，始终比 LSTM 的计算效率高出一个常数倍。
+Transformer 的曲线始终位于 LSTM 的下方；在以对数参数量为横轴的图中，这意味着达到相同的测试损失时，Transformer 所需的参数量远少于 LSTM（参数效率显著更高）。
 
 <div align="center">
   <img src="./images/9-17-不同模型及架构的计算-性能（FLOPs vs 性能）图.png" alt="不同模型及架构的计算-性能（FLOPs vs 性能）图" width="800">
@@ -426,9 +426,9 @@ noise scale：在 batch 内随机采样时，你所预期的梯度噪声
 </div>
 
 假设我们要把模型 $M$ 放大到 $M'$，宽度扩大了 $r$ 倍：
-*   **AdamW Learning Rate (matrix-like)**: 对于矩阵类的参数（如 Transformer 中的权重矩阵），学习率需要**除以 $r$** ($l/r$)。这是最关键的一步，通常意味着大模型的学习率要比小模型小。
-*   **Initialization Variance (matrix-like)**: 初始化的方差也需要**除以 $r$** ($\sigma/r$)。这意味着大模型的初始权重应该更接近 0，以防止信号在深层网络中爆炸。
-*   **Others**: 对于向量类参数（如 Bias, LayerNorm），通常保持不变。
+*   **AdamW Learning Rate (matrix-like)**: 对于输入输出维度均随宽度缩放的**隐藏层矩阵参数**（如 QKV、输出投影及 FFN 权重矩阵），学习率需要**除以 $r$**（$l/r$）；输入嵌入层（Embedding）以及 Bias、LayerNorm 等属于 **others**，学习率保持不变（$l$）。
+*   **Initialization Variance (matrix-like)**: 隐藏层矩阵参数的初始化方差同样**除以 $r$**（表记为 $\sigma/r$，即标准差除以 $\sqrt{r}$），以保证激活值量级在网络**变宽**时保持稳定；others（含 Embedding、Bias、LayerNorm）保持不变。
+*   **Multiplier (output)**: 输出层（LM Head）的缩放因子需**除以 $r$**（$\tau/r$，即输出 logits 缩小为原来的 $1/r$），其余层的乘子保持不变。
 
 总而言之，如果我们只是简单粗暴地把模型做大（Naive scale up），最佳学习率会变，导致训练困难。我们需要一种 **“感知缩放（Scaling Aware）”** 的初始化和学习率设置策略（即 $\mu$P），让超参数在不同规模的模型间保持稳定。
 
@@ -439,7 +439,7 @@ noise scale：在 batch 内随机采样时，你所预期的梯度噪声
   <p><em>图 30. scaling 在不同的下游任务上表现不同</em></p>
 </div>
 
-左图，横坐标是计算量，纵坐标是困惑度，采用的都是log对数的形式。呈现出很好的相关性。
+左图，横坐标是模型参数量（对数刻度），纵坐标是负对数困惑度（Negative Log-Perplexity，越高越好），二者呈现出很好的相关性。
 
 右图，纵坐标是 superGLUE 准确率，就没有线性关系了。有的模型明显比其他模型更好。
 
@@ -486,25 +486,25 @@ noise scale：在 batch 内随机采样时，你所预期的梯度噪声
   <p><em>图 32. 参数_计算_数据的联合缩放</em></p>
 </div>
 
-横轴是参数量，颜色代表计算量，数据量是第三个轴。
+左图 (a) 展示了实验设计：横轴为数据量比例 $\log_2(n/N)$，纵轴为模型规模比例 $\log_2(m/M)$，绿色点为用于拟合缩放律的小规模训练实验，红色点为待外推的大规模目标；中图 (b) 与右图 (c) 分别在 ImageNet 和 WikiText-103 上对比了实测误差（横轴）与外推预测误差（纵轴），两者高度贴合对角线。
 
 **Compute vs performance 上的权衡**
 
-这张图（来自 Kaplan et al. 2020/2021）展示了在不同算力预算下，模型大小与性能的关系。
+下面两张图（分别来自 Kaplan et al., 2020 与 Brown et al., 2020）展示了算力预算、模型大小与性能之间的权衡关系。
 
 <div align="center">
-  <img src="./images/9-30-不同算力预算下模型大小与性能的关系.png" alt="不同算力预算下模型大小与性能的关系" width="800">
-  <p><em>图 33. 不同算力预算下模型大小与性能的关系</em></p>
+  <img src="./images/9-30-不同算力预算下模型大小与性能的关系2.png" alt="不同固定算力预算下模型大小与测试损失的关系" width="800">
+  <p><em>图 33. 不同固定算力预算下模型大小与测试损失的关系</em></p>
 </div>
 
 <div align="center">
-  <img src="./images/9-30-不同算力预算下模型大小与性能的关系2.png" alt="不同算力预算下模型大小与性能的关系" width="800">
-  <p><em>图 34. 不同算力预算下模型大小与性能的关系</em></p>
+  <img src="./images/9-30-不同算力预算下模型大小与性能的关系.png" alt="不同规模模型随训练算力增加的验证损失曲线" width="800">
+  <p><em>图 34. 不同规模模型随训练算力增加的验证损失曲线</em></p>
 </div>
 
-左图每一条颜色的线代表一个固定的算力预算。对于每一个固定的算力预算，都存在一个唯一的最优模型大小。如果你钱多，就应该造大模型；如果你钱少，造大模型反而效果不如小模型。
+图 33 中每一条颜色的线代表一个固定的算力预算。对于每一个固定的算力预算，都存在一个唯一的最优模型大小。如果你算力充足，就应该训练大模型；如果算力有限，训练大模型反而效果不如小模型。
 
-右图小模型一开始 Loss 下降很快（起步快），但很快就变平了。大模型一开始 Loss 比较高（起步慢，因为参数多难训练），但随着算力投入增加，它会反超小模型，并且 Loss 能持续下降到更低的位置。
+图 34 中每一条颜色的线代表一个不同参数规模的模型：小模型一开始 Loss 下降很快（起步快），但很快就变平了；大模型一开始 Loss 比较高（起步慢，因为参数多、达到收敛所需步数/算力更多），但随着算力投入增加，它会反超小模型，并且 Loss 能持续下降到更低的位置。
 
 ### 4.2 Chinchilla
 
@@ -514,7 +514,7 @@ DeepMind 的 Chinchilla 论文 (Hoffman et al., 2022) 通过大规模实验，�
 
 **Kaplan 的原始结论**：`N_opt ∝ C^{0.73}, D_opt ∝ C^{0.27}`——**tokens per param 随 compute 增加而减少**。这意味着你越有钱，越应该训**更大的模型**（相对较少的数据）。
 
-之前的模型（如 GPT-3）普遍是“模型过大，数据不足”（Over-trained on too little data）。Chinchilla 发现，要达到计算最优（Compute-optimal），数据量（tokens）和模型参数量的比例大约应为 20:1。
+之前的模型（如 GPT-3）普遍是“模型过大、训练不足”（Under-trained，即参数过多而训练数据过少）。Chinchilla 发现，要达到计算最优（Compute-optimal），数据量（tokens）和模型参数量的比例大约应为 20:1。
 
 这意味着，一个 70B 的模型（Chinchilla-70B），应该用大约 $70B \times 20 = 1.4T$ tokens 来训练，其性能可以超过一个用更少数据训练的 175B 模型（GPT-3）。
 
@@ -536,23 +536,18 @@ Chinchilla 使用了三种方法来寻找在固定计算预算（FLOPs）下，�
 ### 4.3 为什么 Kaplan 和 Chinchilla 差异这么大？
 
 <div align="center">
-  <img src="./images/9-32-Explanation1.png" alt="Explanation1" width="800">
-  <p><em>图 36. Explanation1</em></p>
+  <img src="./images/9-32-Explanation2.png" alt="解释 1：Porian et al. (2024) 论文标题" width="800">
+  <p><em>图 36. 解释 1：Porian et al. (2024)《Resolving Discrepancies in Compute-Optimal Scaling of Language Models》</em></p>
 </div>
 
 <div align="center">
-  <img src="./images/9-32-Explanation2.png" alt="Explanation2" width="800">
-  <p><em>图 37. Explanation2</em></p>
+  <img src="./images/9-32-Method3-error.png" alt="解释 2：Pearce & Song (2024) 非嵌入参数计数与局部曲率对缩放指数的影响" width="800">
+  <p><em>图 37. 解释 2：Pearce & Song (2024) 展示总参数（指数 0.51）与非嵌入参数（局部指数 0.78）如何复现 Kaplan 与 Chinchilla 的差异</em></p>
 </div>
 
-<div align="center">
-  <img src="./images/9-32-Method3-error.png" alt="Kaplan 和 Chinchilla 差异大的解释" width="800">
-  <p><em>图 38. Kaplan 和 Chinchilla 差异大的解释</em></p>
-</div>
+**解释 1（Porian et al., 2024）**：差异主要来自三个实验与统计细节——未计入最后一层（输出头）的计算量、小模型上的 warmup 步数过长，以及优化器超参数（学习率、批大小、AdamW $\beta_2$）未随规模调整；修正这三点后即可得到接近 Chinchilla 的缩放指数。该研究同时明确指出，精细的学习率衰减并非造成指数差异的必要原因。
 
-**解释 1**：Kaplan 排除了 embedding 参数（只统计 non-embedding params），而且在小 compute budget 下 warmup 太高、learning rate decay 可能没有恰当地 tune。**选择 non-embedding vs total params 改变了参数的 counting 方式，从而改变了 N_opt(C) 的 exponent。**
-
-**解释 2**：Non-embedding vs total params 的选择 + 拟合中的小非线性。两者叠加，产生了巨大的 exponent 差异。
+**解释 2（Pearce & Song, 2024）**：Kaplan 仅统计非嵌入参数（non-embedding params）而非总参数，加上小模型规模区间上的局部非线性曲率效应，两者叠加导致局部拟合指数从约 0.51 偏移至约 0.78（接近 Kaplan 的 0.73）。
 
 **有趣的附注 — Chinchilla Method 3 有误**（Besiroglu et al. 2024）：
 
@@ -572,7 +567,7 @@ Chinchilla 定律是训练最优 (Train-optimal) 的，它的目标是在固定�
 | Chinchilla | ~20 |
 | LLaMA 65B | ~22 |
 | Llama 2 70B | ~29 |
-| Mistral 7B | ~110 |
+| Mistral 7B | ~110（第三方估计，官方未公布训练 token 数） |
 | Llama 3 70B | ~215 |
 
 这种趋势表明，为了降低推理时的延迟和成本，业界愿意在训练阶段投入更多的计算资源，以获得一个在给定能力下参数量更小、更高效的模型。
@@ -585,15 +580,15 @@ Chinchilla 定律是训练最优 (Train-optimal) 的，它的目标是在固定�
 
 <div align="center">
   <img src="./images/9-33-扩散模型的缩放法则1.png" alt="扩散模型的缩放法则1" width="800">
-  <p><em>图 39. 扩散模型的缩放法则1</em></p>
+  <p><em>图 38. 扩散模型的缩放法则1</em></p>
 </div>
 
 <div align="center">
-  <img src="./images/9-33-扩散模型的缩放法则2.png" alt="不同算力预算下模型大小与性能的关系" width="800">
-  <p><em>图 40. 不同算力预算下模型大小与性能的关系</em></p>
+  <img src="./images/9-33-扩散模型的缩放法则2.png" alt="扩散模型与自回归模型的计算最优缩放曲线对比" width="800">
+  <p><em>图 39. 扩散模型与自回归模型的计算最优缩放曲线对比</em></p>
 </div>
 
-Iso 前缀意味着“相等”，IsoFLOPS 是在固定总计算预算的前提下，去寻找模型大小（参数量）和训练数据量的最佳平衡点。左图是自回归模型的 IsoFLOP 曲线。中图是扩散模型的 IsoFLOP 曲线。右图把左图和中图里所有的“星星”（最佳点）连了起来，在双对数坐标下，这些最佳点连成了一条直线，这意味着扩散模型也严格遵循幂律（Power Law）。只要我们增加算力，我们就能精准地预测出扩散模型能达到多好的效果。
+Iso 前缀意味着“相等”，IsoFLOPs 是在固定总计算预算的前提下，去寻找模型大小（参数量）和训练数据量的最佳平衡点。图 38 左子图是自回归模型的 IsoFLOP 曲线，右子图是扩散模型的 IsoFLOP 曲线；图 39 把两幅图里所有的“星星”（最优配置点）连了起来，在横轴对数刻度下呈现出高度可预测的平滑下降趋势（尽管达到同等 NLL 时扩散模型所需的计算量远高于自回归模型），说明扩散语言模型同样遵循可预测的缩放定律。只要我们增加算力，我们就能精准地预测出扩散模型能达到多好的效果。
 
 ## 6 SCALING 的案例研究及实现细节
 
@@ -601,40 +596,40 @@ Iso 前缀意味着“相等”，IsoFLOPS 是在固定总计算预算的前提�
 
 ### 6.1 Cerebras-GPT
 
-[Cerebras-GPT](https://arxiv.org/pdf/2304.03208) 遵循Chinchilla扩展法则，每个参数对应20个token，训练了从 0.1B 到 13B 的 7 个 GPT-3 风格模型。并首次公开验证了 muP (Maximal Update Parametrization) 在大模型扩展中的有效性。
+[Cerebras-GPT](https://arxiv.org/pdf/2304.03208) 遵循 Chinchilla 扩展法则（每个参数对应约 20 个 token），训练并开源了从 111M 到 13B 的 7 个 GPT-3 风格标准参数化（SP）模型，同时在 111M–2.7B 规模上系统对比并开源了基于 μP (Maximal Update Parametrization) 的模型，验证了 μP 在多尺度缩放规律中的稳定性与可预测性。
 
-- 采用 muP 的模型在扩展时表现出 **更稳定的（stable）** 规模化扩展
-
-<div align="center">
-  <img src="./images/9-34-使用mμP展现了更稳定的扩展规律.png" alt="使用mμP展现了更稳定的扩展规律" width="800">
-  <p><em>图 41. 使用mμP展现了更稳定的扩展规律</em></p>
-</div>
-
-- 使用 mμP 带来 **更可预测（predictable）** 的规模化扩展
-
-研究人员首先使用 mμP 缩放定律训练了一个小型模型（10M 参数），然后将这些超参数迁移到更大的 Cerebras-GPT 模型上。
+- 遵循 Chinchilla 计算最优配比的 Cerebras-GPT（SP）相比未按计算最优配比训练的 Pythia 等模型，在同等训练 FLOPs 下展现出更优且平滑的扩展前沿（图 40）
 
 <div align="center">
-  <img src="./images/9-35-使用mμP展现了更可预测的扩展规律.png" alt="使用mμP展现了更可预测的扩展规律" width="800">
-  <p><em>图 42. 使用mμP展现了更可预测的扩展规律</em></p>
+  <img src="./images/9-34-使用mμP展现了更稳定的扩展规律.png" alt="Cerebras-GPT 与 Pythia、GPT-J、GPT-NeoX 在 The Pile 上的计算最优缩放曲线对比" width="800">
+  <p><em>图 40. Cerebras-GPT（SP）与 Pythia、GPT-J、GPT-NeoX 的计算量-测试损失缩放曲线对比</em></p>
 </div>
 
-使用标准参数化（Standard Parameterization, SP） 和 最大更新参数化（Maximal Update Parameterization, µP） 训练的 Cerebras-GPT 模型，在不同训练 FLOPs 下相对于 Cerebras-GPT SP 拟合的 scaling law（缩放律） 的损失偏差。并且 mµP 的超参数是从一个 40M 的小模型上调优后通过 µTransfer 直接迁移到上述所有规模。
+- 使用 μP 带来 **更可预测（predictable）** 的规模化扩展
 
-文章附录也给出了 Standard Parameterization (SP) 和 mμP 比较的详细实现细节：
+研究人员首先使用 μP 参数化方法在一个小型代理模型（40M 参数）上进行超参数搜索，然后通过 μTransfer 将这些超参数迁移到更大的 Cerebras-GPT μP 模型（111M–2.7B）上。
 
 <div align="center">
-  <img src="./images/9-36-SP和mμP的详细实现细节比较.png" alt="SP和mμP的详细实现细节比较" width="800">
-  <p><em>图 43. SP和mμP的详细实现细节比较</em></p>
+  <img src="./images/9-35-使用mμP展现了更可预测的扩展规律.png" alt="使用μP展现了更可预测的扩展规律" width="800">
+  <p><em>图 41. 使用μP展现了更可预测的扩展规律</em></p>
 </div>
 
-展示了 Cerebras 团队如何为他们的 µP 模型找到最优的超参数。其核心思想是 “µTransfer”：即在小模型上找到一组好的超参数，然后直接将它们应用到大模型上，无需为每个大模型重新调参。
+使用标准参数化（Standard Parameterization, SP） 和 最大更新参数化（Maximal Update Parameterization, μP） 训练的 Cerebras-GPT 模型，在不同训练 FLOPs 下相对于 Cerebras-GPT SP 拟合的 scaling law（缩放律） 的损失偏差。并且 μP 的超参数是从一个 40M 的小模型上调优后通过 μTransfer 直接迁移到上述所有规模。
+
+文章附录也给出了 Standard Parameterization (SP) 和 μP 比较的详细实现细节：
+
+<div align="center">
+  <img src="./images/9-36-SP和mμP的详细实现细节比较.png" alt="SP和μP的详细实现细节比较" width="800">
+  <p><em>图 42. SP和μP的详细实现细节比较</em></p>
+</div>
+
+展示了 Cerebras 团队如何为他们的 μP 模型找到最优的超参数。其核心思想是 “μTransfer”：即在小模型上找到一组好的超参数，然后直接将它们应用到大模型上，无需为每个大模型重新调参。
 
 在 40M 参数的小模型上对三个关键超参数进行随机超参数搜索：
 
 <div align="center">
   <img src="./images/9-37-在小模型对三个关键超参数进行随机超参数搜索.png" alt="在小模型对三个关键超参数进行随机超参数搜索" width="800">
-  <p><em>图 44. 在小模型对三个关键超参数进行随机超参数搜索</em></p>
+  <p><em>图 43. 在小模型对三个关键超参数进行随机超参数搜索</em></p>
 </div>
 
 左图：η_base (基础学习率)
@@ -647,20 +642,20 @@ Iso 前缀意味着“相等”，IsoFLOPS 是在固定总计算预算的前提�
 
 ### 6.2 MiniCPM
 
-MiniCPM 是由面壁智能推出的系列大语言模型，这家从清华计算机系自然语言处理实验室走出来的创业公司，是国内最早研发大模型的团队之一，具有很强的实力和独特的技术路线。值得一提的是，2025 年 6 月斯坦福学生AI团队训练出的开源多模态模型，被传“套壳”了面壁智能的 MiniCPM-Llama3-V2.5 后，这家清华系大模型创业公司再次受到了社会关注。当前他们的发展路线更多聚焦于端侧模型，走出了一条与众不同的路。
+MiniCPM 是由面壁智能推出的系列大语言模型，这家从清华计算机系自然语言处理实验室走出来的创业公司，是国内最早研发大模型的团队之一，具有很强的实力和独特的技术路线。值得一提的是，2024 年 5 月底斯坦福学生团队发布的开源多模态模型 Llama3-V，被指“套壳”了面壁智能的 MiniCPM-Llama3-V 2.5（面壁智能于 2024 年 6 月初确认，作者随后公开道歉）后，这家清华系大模型创业公司再次受到了社会关注。当前他们的发展路线更多聚焦于端侧模型，走出了一条与众不同的路。
 
 放在 2024 年他们推出 MiniCPM 模型时，在开源模型中也属于第一梯队，以更小的 2B 模型打败了当时的一众 7B 规模的模型。
 
 <div align="center">
   <img src="./images/9-38-MiniCPM与其他SOTA模型的性能比较.png" alt="MiniCPM与其他SOTA模型的性能比较" width="800">
-  <p><em>图 45. MiniCPM与其他SOTA模型的性能比较</em></p>
+  <p><em>图 44. MiniCPM与其他SOTA模型的性能比较</em></p>
 </div>
 
 **MiniCPM 同样使用 muP 用于稳定扩展**
 
 <div align="center">
   <img src="./images/9-39-使用muP稳定扩展.png" alt="使用muP稳定扩展" width="800">
-  <p><em>图 46. 使用muP稳定扩展</em></p>
+  <p><em>图 45. 使用muP稳定扩展</em></p>
 </div>
 
 - MiniCPM 的结果：Scale_emb = 12, scale_depth = 1.4, init_std = 0.1, lr =0.01
@@ -678,7 +673,7 @@ MiniCPM 项目在进行“模型风洞实验”（Model Wind Tunnel Experiments�
 
 <div align="center">
   <img src="./images/9-40-缩放曲线中的模型配置和训练配置.png" alt="缩放曲线中的模型配置和训练配置" width="800">
-  <p><em>图 47. 缩放曲线中的模型配置和训练配置</em></p>
+  <p><em>图 46. 缩放曲线中的模型配置和训练配置</em></p>
 </div>
 
 这张表里最大的模型是 0.5B (500M) 参数。但最终发布的 MiniCPM 主模型（如 1.2B 和 2.4B）要大得多，大约是这个最大实验模型的 5倍。这说明，作者们先用一系列小模型（9M-500M）进行了详尽的“风洞实验”，找到了最佳的超参数和缩放规则（如 μP），然后才将这套成功的经验直接应用到了更大规模的 1.2B 和 2.4B 模型上，避免了对大模型进行昂贵且耗时的盲目调参。
@@ -691,10 +686,10 @@ MiniCPM 项目在进行“模型风洞实验”（Model Wind Tunnel Experiments�
 
 <div align="center">
   <img src="./images/9-41-三种不同规模模型使用不同批次大小进行训练的损失曲线.png" alt="三种不同规模模型使用不同批次大小进行训练的损失曲线" width="800">
-  <p><em>图 48. 三种不同规模模型使用不同批次大小进行训练的损失曲线</em></p>
+  <p><em>图 47. 三种不同规模模型使用不同批次大小进行训练的损失曲线</em></p>
 </div>
 
-X轴（Batch Size，即每次梯度更新所使用的样本数量）；Y轴（已处理的总 token 数量，代表训练进度或计算量）；图中的每一列垂直排列的点，代表一个固定的批大小下，随着训练进行（Y轴增加），损失的变化曲线；红色曲线连接了在每一个特定数据量（Y轴值）下，能够达到最低损失的那个批大小，即“最优批大小”轨迹。
+X 轴为批大小（Batch Size，单位为每次梯度更新处理的 token 数）；Y 轴为达到对应损失已处理的总 token 数量；颜色代表验证集损失（Loss），图中每条同色 U 形曲线为一条等损失拟合抛物线，红色曲线连接了每条等损失抛物线的最低点——即达到各个目标损失时消耗 token 最少的最优批大小轨迹。
 
 从三张子图可以看出，无论模型大小如何（9M, 30M, 170M），都存在一条清晰的红色曲线。这表明，对于任何给定的训练数据量，都存在一个最优的批大小，能使模型在该数据量下达到最佳性能。这个最优批大小会随着训练数据量的增加而增大。
 
@@ -704,21 +699,21 @@ $$ bs = \frac{1.21 \times 10^9}{L^{6.24}} $$
 
 <div align="center">
   <img src="./images/9-42-连接最有批次大小.png" alt="连接最优批次大小" width="800">
-  <p><em>图 49. 连接最优批次大小</em></p>
+  <p><em>图 48. 连接最优批次大小</em></p>
 </div>
 
 想要让模型达到更低的损失（即更好的性能），就需要使用更大的批大小。
 
 **最优学习率**
 
-根据 mμP 理论，当模型规模扩大时，最优学习率应该保持稳定。这个理论在实践中成立吗？
+根据 μP 理论，当模型规模扩大时，最优学习率应该保持稳定。这个理论在实践中成立吗？
 
 <div align="center">
-  <img src="./images/9-43-MiniCPM使用mμP保持了学习率的稳定性.png" alt="MiniCPM使用mμP保持了学习率的稳定性" width="800">
-  <p><em>图 50. MiniCPM使用mμP保持了学习率的稳定性</em></p>
+  <img src="./images/9-43-MiniCPM使用mμP保持了学习率的稳定性.png" alt="MiniCPM使用μP保持了学习率的稳定性" width="800">
+  <p><em>图 49. MiniCPM使用μP保持了学习率的稳定性</em></p>
 </div>
 
-从 0.04B 扩大到 2.1B（增长了 50 倍），所有不同规模模型的“最低点”（即最优学习率）都集中在 0.01 附近。这个结果完美地验证了 mμP 学习率的稳定性。
+从 0.04B 扩大到 2.1B（增长了 50 倍），所有不同规模模型的“最低点”（即最优学习率）都集中在 0.01 附近。这个结果完美地验证了 μP 学习率的稳定性。
 
 **如何高效地研究模型大小与数据量之间的缩放关系（Scaling Law）？**
 
@@ -728,17 +723,17 @@ $$ bs = \frac{1.21 \times 10^9}{L^{6.24}} $$
 
 <div align="center">
   <img src="./images/9-44-学习率策略比较.png" alt="学习率策略比较" width="800">
-  <p><em>图 51. 学习率策略比较</em></p>
+  <p><em>图 50. 学习率策略比较</em></p>
 </div>
 
-WSD 由三个阶段组成：预热（Warmup）、稳定（Stable）和衰减（Decay）。图中的两条 WSD 曲线（WSD(40N,4N) 和 WSD(80N,8N)）共享了相同的稳定训练阶段。这意味着，你可以在一个较长的稳定阶段（如 80N 步）训练后，随时从中间的某个检查点（如 40N 步）开始，仅进行短时间的衰减（如 4N 步），就能获得一个性能优秀的模型。这允许从单次完整训练中，通过在稳定阶段的不同点上执行衰减，来近似模拟不同数据量下的训练结果，从而极大地降低了 Chinchilla 风格分析的计算成本。
+WSD 由三个阶段组成：预热（Warmup）、稳定（Stable）和衰减（Decay）。图中的两条 WSD 曲线（WSD(40N, 4N) 和 WSD(80N, 8N)，其中 N 为模型参数量，如 40N 表示总训练量约 40 倍参数量的 tokens、其中衰减阶段占 4N tokens）共享了前期的稳定训练阶段。这意味着，你只需进行一次较长的稳定阶段训练（例如到 80N tokens），即可从中间任意检查点分叉出来，仅做短时间的学习率衰减（如占总 token 约 10% 的 4N 或 8N tokens），就能得到不同数据规模下充分收敛的模型，从而极大地降低了 Chinchilla 风格缩放分析的计算成本。
 
 <div align="center">
   <img src="./images/9-45-模型训练损失在WSD的衰减阶段突然下降.png" alt="模型训练损失在WSD的衰减阶段突然下降" width="800">
-  <p><em>图 52. 模型训练损失在WSD的衰减阶段突然下降</em></p>
+  <p><em>图 51. 模型训练损失在WSD的衰减阶段突然下降</em></p>
 </div>
 
-使用 WSD 进行训练时，模型损失（Loss）随处理的 token 数量变化的真实情况。稳定阶段缓慢下降，衰减阶段模型的损失却会急剧下降，并在很短的时间内达到甚至低于传统 Cosine 的最终损失水平；衰减阶段通常只需要占总训练步数的 ~10% 左右（例如 WSD(80N,8N) 中，8N 是 80N 的 10%），就能实现性能的飞跃。
+使用 WSD 进行训练时，模型损失（Loss）随处理的 token 数量变化的真实情况。稳定阶段缓慢下降，衰减阶段模型的损失却会急剧下降，并在很短的时间内达到甚至低于传统 Cosine 的最终损失水平；衰减阶段通常只需要占总训练 token 数的 ~10% 左右（例如 WSD(80N,8N) 中，8N 是 80N 的 10%），就能实现性能的飞跃。
 
 结合 WSD 和多尺度训练，他们采用 Chinchilla 方法1（下包络线）和方法3（联合拟合）来确定数据-模型的最优比例。他们得出了一个极高的比例（~192 tokens/param），这暗示了通过精细调优，我们可以显著超越早期的 Chinchilla 基准（20 tokens/param）。
 
@@ -748,7 +743,7 @@ Gadre 等人在[Language models scale reliably with over-training and on downstr
 
 <div align="center">
   <img src="./images/9-46-验证集损失与计算量的关系.png" alt="验证集损失与计算量的关系" width="800">
-  <p><em>图 53. 验证集损失与计算量的关系</em></p>
+  <p><em>图 52. 验证集损失与计算量的关系</em></p>
 </div>
 
 核心思想:是 “过度训练带来的‘惩罚’是稳定的”。这意味着，当模型在给定计算量下被训练到最优损失时，其性能瓶颈主要由模型大小和数据量决定，而不是由训练不充分导致。
@@ -763,14 +758,14 @@ $$ L(N, D) = E + AN^{-\alpha} + BD^{-\beta} $$
 - $AN^{-α}$: 代表由模型大小不足导致的损失。A 是一个拟合常数，α 是模型规模的缩放指数。当 N 增大时，这一项会减小，表明更大的模型能更好地捕捉数据中的模式。
 - $BD^{-β}$: 代表由数据量不足导致的损失。B 是一个拟合常数，β 是数据量的缩放指数。当 D 增大时，这一项会减小，表明更多的数据能让模型学到更丰富的知识。
 
-Hoffmann et al. (2022) 通过拟合大量实验数据发现，α 和 β 的值非常接近（约为 0.35），这意味着为了达到最优性能，模型参数 N 和数据量 D 应该以相同的比例增长。
+Hoffmann et al. (2022) 方法 3 拟合得到 $\alpha \approx 0.34$、$\beta \approx 0.28$（Besiroglu et al., 2024 重新拟合得到 $\alpha \approx 0.35$、$\beta \approx 0.37$，两者非常接近），意味着计算最优下模型参数 $N$ 和数据量 $D$ 应大致按相同比例增长。
 
-下面公式是对上述公式的一种数学变换，它将损失 L 重新表达为总计算量 C 和数据-模型比 M 的函数。这是为了更直观地分析在固定计算预算下，如何分配资源（即选择多大的模型和多少数据）才能获得最佳性能。
+在 $\alpha = \beta$ 的简化假设下，下面公式是对上述公式的一种数学变换，它将损失 L 重新表达为总计算量 C 和数据-模型比 M 的函数。这是为了更直观地分析在固定计算预算下，如何分配资源（即选择多大的模型和多少数据）才能获得最佳性能。
 
 $$ L(C, M) = E + \left(aM^{\eta} + bM^{-\eta}\right) C^{-\eta} $$
 
 - C: 总计算量（FLOPs），近似为 C = 6ND。
-- M: 数据-模型比（Token Multiplier），定义为 M = D/N。M 越大，表示模型相对于数据越“小”，更容易过拟合。
+- M: 数据-模型比（Token Multiplier），定义为 M = D/N。M 越大，表示模型相对于数据越“小”（过度训练程度越高），越容易受限于模型容量瓶颈（欠拟合）而非数据不足。
 - η: 新的缩放指数，定义为 η = α/2。
 - a, b: 新的拟合常数，由 a = A(1/6)^{-η} 和 b = B(1/6)^{-η} 计算得出。
 
@@ -785,7 +780,7 @@ MiniCPM 团队选择了两种方法进行分析：“下包络法(lower envelope
 
 <div align="center">
   <img src="./images/9-47-使用WSD在三种任务上进行扩展实验的结果.png" alt="验证集损失与计算量的关系" width="800">
-  <p><em>图 54. 验证集损失与计算量的关系</em></p>
+  <p><em>图 53. 验证集损失与计算量的关系</em></p>
 </div>
 
 不同颜色代表不同模型。它们的运行结果表明，由于数据带来的收益递减效应相对较低。这暗示着，在当前的模型规模下，增加数据量仍然能带来显著的性能提升。
@@ -794,7 +789,7 @@ MiniCPM 团队选择了两种方法进行分析：“下包络法(lower envelope
 
 <div align="center">
   <img src="./images/9-48-使用WSD在三种任务上进行扩展实验的fit结果.png" alt="使用WSD在三种任务上进行扩展实验的fit结果" width="800">
-  <p><em>图 55. 使用WSD在三种任务上进行扩展实验的fit结果</em></p>
+  <p><em>图 54. 使用WSD在三种任务上进行扩展实验的fit结果</em></p>
 </div>
 
 最重要的结果以子图4为例，D_opt / N_opt | C=10²¹ = 95.60。这意味着，在给定 10²¹ FLOPs 的计算量下，最优的数据量应该是模型大小的 95.6 倍。这个比例（约 100:1）远高于 Chinchilla 研究中提出的 20:1。
@@ -811,7 +806,7 @@ MiniCPM 团队选择了两种方法进行分析：“下包络法(lower envelope
 
 <div align="center">
   <img src="./images/9-49-在不同模型规模和不同下游任务上使用WSD的缩放曲线.png" alt="在不同模型规模和不同下游任务上使用WSD的缩放曲线" width="800">
-  <p><em>图 56. 在不同模型规模和不同下游任务上使用WSD的缩放曲线</em></p>
+  <p><em>图 55. 在不同模型规模和不同下游任务上使用WSD的缩放曲线</em></p>
 </div>
 
 这证明了他们使用 WSD 调度器进行高效实验的方法是可靠的，收集到的数据具有很高的质量
@@ -822,23 +817,23 @@ MiniCPM 团队选择了两种方法进行分析：“下包络法(lower envelope
 
 <div align="center">
   <img src="./images/9-50-DeepSeek与其他SOTA模型的性能比较.png" alt="DeepSeek与其他SOTA模型的性能比较" width="800">
-  <p><em>图 57. DeepSeek与其他SOTA模型的性能比较</em></p>
+  <p><em>图 56. DeepSeek与其他SOTA模型的性能比较</em></p>
 </div>
 
 在 Scaling strategy 上，DeepSeek 代表了另一种务实的技术路线，他们没有使用 muP，而是选择直接拟合缩放定律来指导超参选择。
 
 <div align="center">
   <img src="./images/9-51-给定预算下批次大小和学习率的组合.png" alt="给定预算下批次大小和学习率的组合" width="800">
-  <p><em>图 58. 给定预算下批次大小和学习率的组合</em></p>
+  <p><em>图 57. 给定预算下批次大小和学习率的组合</em></p>
 </div>
 
-本图旨在经验性地研究在给定的计算预算下，哪些批次大小和学习率的组合能够使模型达到最优或接近最优的性能。图中颜色最深、泛化误差最低的区域集中在右下角。这表明对于这个特定的计算预算和模型规模，较大的批次大小和相对较小的学习率可以获得更好的性能。
+本图旨在经验性地研究在给定的计算预算下，哪些批次大小和学习率的组合能够使模型达到最优或接近最优的性能。图中颜色**最浅（淡黄色）**的区域对应**最低的泛化误差**（右图红星标注了拟合的最优超参数，位于中上部 Batch Size $= 2^{20}$、LR $= 2^{-10}$ 附近），而底部颜色最深（深蓝色）的超大 Batch Size 区域泛化误差最高、性能最差。整体来看，在相当宽泛的批次大小和学习率区间内，泛化误差都能保持接近最优。
 
 这张图展示了DeepSeek LLM在不同计算预算（Non-Embedding Training FLOPs）下，训练过程中最优批次大小（Optimal Batch Size）和最优学习率（Optimal Learning Rate）的变化趋势。
 
 <div align="center">
   <img src="./images/9-52-不同计算预算下最优批次大小和最优学习率的变化趋势.png" alt="不同计算预算下最优批次大小和最优学习率的变化趋势" width="800">
-  <p><em>图 59. 不同计算预算下最优批次大小和最优学习率的变化趋势</em></p>
+  <p><em>图 58. 不同计算预算下最优批次大小和最优学习率的变化趋势</em></p>
 </div>
 
 (a) 批次大小缩放曲线 (b) 学习率缩放曲线。通过对大量实验数据的拟合，论文作者确定了批次大小和学习率这两个关键超参数与训练计算预算之间的幂律关系。
@@ -847,14 +842,14 @@ MiniCPM 团队选择了两种方法进行分析：“下包络法(lower envelope
 
 <div align="center">
   <img src="./images/9-53-不同学习率调度器对训练损失的影响.png" alt="不同学习率调度器对训练损失的影响" width="800">
-  <p><em>图 60. 不同学习率调度器对训练损失的影响</em></p>
+  <p><em>图 59. 不同学习率调度器对训练损失的影响</em></p>
 </div>
 
 图 （a）尽管两种调度器在训练过程中损失下降的趋势略有不同，但最终在处理完 1000 亿 tokens 后，它们的训练损失非常接近。这表明多步学习率调度器在模型最终性能上与余弦调度器基本保持一致。但选择多步学习率调度器的一个重要原因是它更便于进行“持续训练”（continual training），即在原有模型基础上继续训练，可以重复利用第一阶段的训练成果。同时，他们(图 b )也验证了多步调度器中不同阶段比例的选择对最终性能的影响有限。
 
 <div align="center">
   <img src="./images/9-54-计算预算-模型规模和数据规模之间的Scaling-Law.png" alt="计算预算-模型规模和数据规模之间的Scaling-Law" width="800">
-  <p><em>图 61. 计算预算-模型规模和数据规模之间的Scaling-Law</em></p>
+  <p><em>图 60. 计算预算-模型规模和数据规模之间的Scaling-Law</em></p>
 </div>
 
 IsoFLOP 分析 = 在相同总计算量（FLOPs）下，比较不同 (N,D) 组合的模型性能
@@ -869,7 +864,7 @@ IsoFLOP 分析 = 在相同总计算量（FLOPs）下，比较不同 (N,D) 组合
 
 <div align="center">
   <img src="./images/9-55-DeepSeek在不同训练计算预算下在验证集上的性能表现.png" alt="DeepSeek在不同训练计算预算下在验证集上的性能表现" width="800">
-  <p><em>图 62. DeepSeek在不同训练计算预算下在验证集上的性能表现</em></p>
+  <p><em>图 61. DeepSeek在不同训练计算预算下在验证集上的性能表现</em></p>
 </div>
 
 这张图展示了DeepSeek LLM模型在不同训练计算预算下，其在验证集上的性能表现，即所谓的“性能缩放曲线”。它验证了论文中提出的缩放定律能够有效预测大规模模型的性能。该图的关键在于，DeepSeek LLM 7B 和 67B 这两个大规模模型的实际性能（蓝色星形点）与通过小规模实验数据拟合出的缩放曲线（虚线）高度吻合。这表明通过小规模实验得到的缩放定律可以准确**预测**计算预算增加数百甚至上千倍后（例如 10^{20} 量级的实验可以预测 10^{23} 或 10^{24} 量级的模型）大规模模型的性能。这为研究人员和开发者在投入巨大计算资源训练大型模型之前，提供了可靠的性能预期和优化资源分配的指导。
@@ -882,14 +877,14 @@ IsoFLOP 分析 = 在相同总计算量（FLOPs）下，比较不同 (N,D) 组合
 
 <div align="center">
   <img src="./images/9-56-Llama3的IsoFLOPs的Scaling-Law曲线.png" alt="Llama3的IsoFLOPs的Scaling-Law曲线" width="800">
-  <p><em>图 63. Llama3的IsoFLOPs的Scaling-Law曲线</em></p>
+  <p><em>图 62. Llama3的IsoFLOPs的Scaling-Law曲线</em></p>
 </div>
 
 这张图展示了 Llama 3 团队在模型开发过程中，如何利用缩放定律（(39-1 ratio)）来指导预训练，以在不同计算预算下达到最佳模型性能。
 
 <div align="center">
   <img src="./images/9-57-对ARC-Challenge的Scaling-law预测.png" alt="对ARC-Challenge的Scaling-law预测" width="800">
-  <p><em>图 64. 对ARC-Challenge的Scaling-law预测</em></p>
+  <p><em>图 63. 对ARC-Challenge的Scaling-law预测</em></p>
 </div>
 
 这张图展示了 Llama 3 团队如何利用缩放定律（Scaling Laws）来预测其模型 Llama 3 405B 在特定下游任务（这里是 ARC Challenge 基准测试）上的表现。左图是计算量 (FLOPs) 与标准化负对数似然 (NLL) 的关系，右图是标准化负对数似然 (NLL) 与准确率 (Accuracy) 的关系。
@@ -898,7 +893,7 @@ IsoFLOP 分析 = 在相同总计算量（FLOPs）下，比较不同 (N,D) 组合
 
 <div align="center">
   <img src="./images/9-58-Hunyuan混合专家模型的Scaling-Law.png" alt="Hunyuan混合专家模型的Scaling-Law" width="800">
-  <p><em>图 65. Hunyuan混合专家模型的Scaling-Law</em></p>
+  <p><em>图 64. Hunyuan混合专家模型的Scaling-Law</em></p>
 </div>
 
 这张图展示了Hunyuan-Large模型在进行预训练时，关于**混合专家（MoE）**模型缩放法则的重要发现。左图是不同计算预算下的训练损失与激活参数关系，右图是激活参数与最低计算预算的缩放关系。另外，该研究指出在大型语言模型（特别是MoE模型）的预训练中，为了达到计算效率最优，理想的配置是每激活一个参数，大约需要使用96个训练 token 进行训练。
@@ -907,7 +902,7 @@ IsoFLOP 分析 = 在相同总计算量（FLOPs）下，比较不同 (N,D) 组合
 
 <div align="center">
   <img src="./images/9-59-MinMax-Scaling-Laws.png" alt="MinMax-Scaling-Laws" width="800">
-  <p><em>图 66. MinMax-Scaling-Laws</em></p>
+  <p><em>图 65. MinMax-Scaling-Laws</em></p>
 </div>
 
 这张图展示了在不同计算预算（以 PFLOP/s-days 为单位）下，三种不同的注意力机制（Softmax Attention, Lightning Attention, Hybrid-lightning）在模型性能（Loss）、模型规模（Number of parameters）以及训练数据量（Tokens）方面的扩展规律。
@@ -920,18 +915,18 @@ MiniMax-01 使用了自己开发的针对不同注意力机制的**架构缩放�
 
 **CerebrasGPT**
 
-- 使用 mμP 技术使超参数在模型规模变化时保持不变
+- 使用 μP 技术使超参数在模型规模变化时保持不变
 - 直接使用 Chinchilla 缩放公式
 
 **DeepSeek**
 
 - 假设大部分 Transformer 超参数在模型规模变化时保持不变
 - 对批次大小/学习率进行缩放分析，以找出最优缩放比例
-- 进行 IsoFLOP 等计算量分析，以确定模型大小。使用分段线性调度器来降低 Chinchilla 式缩放的成本
+- 进行 IsoFLOP 等计算量分析，以确定模型大小。使用多步（分段常数）学习率调度器来复用前 80% 的训练阶段，降低 Chinchilla 式缩放的成本
 
 **miniCPM**
 
-- 使用 mμP 技术使 Transformer 架构和学习率在模型规模变化时保持不变
+- 使用 μP 技术使 Transformer 架构和学习率在模型规模变化时保持不变
 - 使用分段线性调度器（WSD, Warmup-Stable-Decay）来获取用于 Chinchilla 方法 3（曲线拟合）的样本
 
 **LLaMA 3 / Hunyuan**
@@ -950,21 +945,21 @@ MiniMax-01 使用了自己开发的针对不同注意力机制的**架构缩放�
 
 - [Cortes, Jackel, Solla, Vapnik, Denker (1993)](https://papers.nips.cc/paper_files/nips/1993) — 最早的数据 scaling law
 - [Banko & Brill (2001)](https://aclanthology.org/P01-1005/) — NLP 数据 scaling
-- [Kolachina et al. (2012)](https://aclanthology.org/C12-1080/) — 机器翻译的 power law
+- [Kolachina et al. (2012)](https://aclanthology.org/P12-1003/) — 机器翻译的 power law
 - [Hestness et al. (2017)](https://arxiv.org/abs/1712.00409) — 神经网络 scaling 的先驱
 - [Kaplan et al. (2020)](https://arxiv.org/abs/2001.08361) — OpenAI Neural Scaling Laws
-- [Rosenfeld et al. (2020)](https://arxiv.org/abs/1910.02292) — 联合 data-model scaling law
+- [Rosenfeld et al. (2020)](https://arxiv.org/abs/1909.12673) — 联合 data-model scaling law
 - [Hoffmann et al. (2022) — Chinchilla](https://arxiv.org/abs/2203.15556) — 训练最优 data-model tradeoff
-- [Besiroglu et al. (2024)](https://arxiv.org/abs/2405.14876) — Chinchilla Method 3 的修正
+- [Besiroglu et al. (2024)](https://arxiv.org/abs/2404.10102) — Chinchilla Method 3 的修正
 - [McCandlish et al. (2018)](https://arxiv.org/abs/1812.06162) — Critical Batch Size
 - [Bahri et al. (2021)](https://arxiv.org/abs/2102.06701) — 内在维度与 scaling law
-- [Hashimoto (2021)](https://arxiv.org/abs/2110.05893) — 分布偏移 scaling laws
-- [Tay et al. (2022)](https://arxiv.org/abs/2203.00559) — 跨架构 scaling
-- [Tay et al. (2023)](https://arxiv.org/abs/2301.00000) — 上游 vs 下游的 divergence
+- [Hashimoto (2021)](https://proceedings.mlr.press/v139/hashimoto21a.html) — 多数据源组成 scaling laws
+- [Tay et al. (2022)](https://arxiv.org/abs/2207.10551) — 跨架构 scaling
+- [Tay et al. (2022) — Scale Efficiently](https://arxiv.org/abs/2109.10686) — 上游 vs 下游的 divergence
 - [Yang et al. (2022) — muP](https://arxiv.org/abs/2203.03466) — Maximal Update Parametrization
 - [Muennighoff et al. (2023) — Data-Constrained LMs](https://arxiv.org/abs/2305.16264) — 数据重复
-- [Gulrajani et al. (2023)](https://arxiv.org/abs/2305.13048) — Diffusion IsoFLOP
-- [Abnar et al. (2025)](https://arxiv.org/abs/2503.00000) — MoE scaling laws (Apple)
+- [Gulrajani & Hashimoto (2023)](https://arxiv.org/abs/2305.18619) — Diffusion IsoFLOP
+- [Abnar et al. (2025)](https://arxiv.org/abs/2501.12370) — MoE scaling laws (Apple)
 - [CS336 Course Website](https://cs336.stanford.edu/)
 - [卡内基·梅隆大学 - VC Dimension and Model Complexity](https://www.cs.cmu.edu/~epxing/Class/10701/slides/lecture16-VC.pdf)
 - [南京大学-高级机器学习-计算学习理论](https://www.lamda.nju.edu.cn/aml22/PPT/Chap12.pdf)
