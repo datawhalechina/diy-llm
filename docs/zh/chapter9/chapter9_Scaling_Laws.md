@@ -192,7 +192,7 @@ Hashimoto (2021) 在 [Model Performance Scaling with Multiple Data Sources](http
 </div>
 
 - **重复收益递减（图 17 左）**：$\le 4$ Epochs 时重复数据几乎等同新数据；超过 4 轮后收益迅速衰减；至 **$\approx 40$ Epochs** 时趋于完全饱和，继续重复几无价值。
-- **数据受限的最优分配（图 17 右）**：固定 $10^{22}$ FLOPs 时，相比标准 Chinchilla 策略（**8.67B** 参数训 178B Tokens / 7.1 Epochs，Loss **2.376**），改用略小模型（**6.34B** 参数训 242B Tokens / 9.7 Epochs）可将 Loss 微降至 **2.359**——但幅度有限，无法根治数据瓶颈。
+- **数据受限的最优分配（图 17 右）**：固定 $9.3\times 10^{21}$ FLOPs（约 $10^{22}$ FLOPs）、唯一语料为 25B tokens 时，相比标准 Chinchilla 策略（**8.67B** 参数训 178B Tokens / 7.1 Epochs，Loss **2.376**），改用略小模型（**6.34B** 参数训 242B Tokens / 9.7 Epochs）可将 Loss 微降至 **2.359**——但幅度有限，无法根治数据瓶颈。
 
 论文以饱和指数函数量化**有效数据量** $D'$：
 
@@ -679,8 +679,8 @@ $$ \frac{N_{\text{opt}}}{D_{\text{opt}}} = K^2 \left(\frac{C}{6}\right)^{\eta} $
 **MiniMax-01 (2025)**：对比 Softmax、Lightning 与 Hybrid-lightning 三种注意力机制的算力缩放曲线（图 65），将**架构缩放定律**与 Chinchilla 式算力分配直接耦合，以缩放曲线而非单点基准驱动长上下文混合架构选型。
 
 <div align="center">
-  <img src="./images/9-59-MinMax-Scaling-Laws.png" alt="MinMax-Scaling-Laws" width="800">
-  <p><em>图 65. MinMax-Scaling-Laws</em></p>
+  <img src="./images/9-59-MinMax-Scaling-Laws.png" alt="MiniMax-Scaling-Laws" width="800">
+  <p><em>图 65. MiniMax-Scaling-Laws</em></p>
 </div>
 
 ## 7 总结与测试题
@@ -712,7 +712,7 @@ $$ \frac{N_{\text{opt}}}{D_{\text{opt}}} = K^2 \left(\frac{C}{6}\right)^{\eta} $
 
 ## 参考资料
 
-- [Cortes, Jackel, Solla, Vapnik, Denker (1993)](https://papers.nips.cc/paper_files/nips/1993) — 最早的数据 scaling law
+- [Cortes, Jackel, Solla, Vapnik, Denker (1993)](https://proceedings.neurips.cc/paper/1993/file/1aa48fc4880bb0c9b8a3bf979d3b917e-Paper.pdf) — 最早的数据 scaling law
 - [Banko & Brill (2001)](https://aclanthology.org/P01-1005/) — NLP 数据 scaling
 - [Kolachina et al. (2012)](https://aclanthology.org/P12-1003/) — 机器翻译的 power law
 - [Hestness et al. (2017)](https://arxiv.org/abs/1712.00409) — 神经网络 scaling 的先驱
