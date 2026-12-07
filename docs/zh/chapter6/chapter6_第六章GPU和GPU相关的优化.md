@@ -123,7 +123,7 @@ Tensor Core 是专门的矩阵乘加单元，与 CUDA Core 属于不同执行管
 
 **thread**&nbsp;&nbsp;线程是最细粒度的执行单元。**每个线程都执行完全相同的 Kernel 代码，但操作的是不同的数据**，即每个线程负责处理一个数据元素（例如向量中的一个数）。
 
-每个线程拥有自己的私有寄存器（数量由编译器和占用率共同决定，常见配置下每个线程可用约 255 个 32-bit 寄存器）。线程通过 `threadIdx.x`（以及 y、z）来确定自己负责处理哪一份数据。
+每个线程拥有自己的私有寄存器（数量由编译器和占用率共同决定，硬件上限为每个线程最多 255 个 32-bit 寄存器；高占用率场景下通常仅使用 32–64 个）。线程通过 `threadIdx.x`（以及 y、z）来确定自己负责处理哪一份数据。
 
 ---
 
@@ -142,7 +142,7 @@ SM 是 GPU 中**独立调度和执行的基本硬件单元**。
 
 **CUDA Core**&nbsp;&nbsp;最基础的通用计算单元，负责执行常规的浮点和整数运算。每个 CUDA Core 在一个时钟周期内通常完成一次标量 FMA（乘加）或类似运算。它们在 **SIMT 执行模型**下工作——warp scheduler 以 warp（32 个线程）为单位发射指令，CUDA Core 并行处理 warp 内不同线程的数据。
 
-**Tensor Core**&nbsp;&nbsp;专门为矩阵乘加（MMA）设计的专用加速单元。它通过 MMA 指令在**一个时钟周期内完成一次小型矩阵 tile 的乘加操作**，远高于 CUDA Core 的吞吐量。**大矩阵通过软件分块（tiling）多次调用 MMA 来完成**。
+**Tensor Core**&nbsp;&nbsp;专门为矩阵乘加（MMA）设计的专用加速单元。它通过 warp 级（或 Hopper 上的 warpgroup 级）MMA 指令协同完成小型矩阵 tile 的乘加操作，单位周期内的乘加吞吐量远高于 CUDA Core（单条 MMA 指令的执行通常跨越多个时钟周期，依赖流水线重叠来保持满载）。**大矩阵通过软件分块（tiling）多次调用 MMA 来完成**。
 
 A100 的第三代 Tensor Core（每 SM 4 个，全卡 432 个）支持 TF32、BF16、FP16、FP64、INT8、INT4 以及 2:4 结构化稀疏计算，是深度学习训练和推理中矩阵运算性能的核心来源。
 
@@ -158,11 +158,11 @@ A100 的第三代 Tensor Core（每 SM 4 个，全卡 432 个）支持 TF32、BF
 
 **内存距离 SM 越近，访问速度越快，并且数据刷新得很快**。SM 内部拥有速度最快的存储：寄存器、L1 缓存和共享内存。寄存器用于保存线程私有的临时数据，速度极高；L1 缓存/共享内存则供同一 SM 内的线程快速共享数据。
 
-L2 缓存位于芯片内部、紧邻各 SM 集群（图中蓝色区域），由所有 SM 共享。它比 L1/共享内存慢一个数量级，但仍远快于全局显存。
+L2 缓存位于芯片内部、紧邻各 SM 集群（参见图 4 中的蓝色 L2 Cache 区域），由所有 SM 共享。它比 L1/共享内存慢一个数量级，但仍远快于全局显存。
 
-全局显存（HBM）通过芯片边缘的 PHY 连接到外部 DRAM，数据需要离开芯片进行传输。访问延迟约 290 个周期，是整个层级中最慢的一级。
+全局显存（HBM）通过芯片边缘的 PHY 连接到外部 DRAM，数据需要离开芯片进行传输。在 A100 微基准测试中访问延迟约 290 个周期（Abdelkhalik et al., 2022），是整个层级中最慢的一级。
 
-从延迟表可以看到，从共享内存到全局显存存在约 **10倍** 的差距。如果计算过程频繁访问全局显存，SM 很容易因等待数据而空转导致利用率下降。
+根据 A100 的微基准测试结果（Abdelkhalik et al., 2022：共享内存约 19–23 周期、L1 约 33 周期、L2 约 200 周期、全局显存约 290 周期），从共享内存到全局显存存在约一个数量级的延迟差距。如果计算过程频繁访问全局显存，SM 很容易因等待数据而空转导致利用率下降。
 
 ---
 
@@ -214,7 +214,7 @@ L2 缓存由硬件自动管理，对所有 SM 的所有线程可见。它的核�
 
 程序访问数据时通常具有局部性：
 - **时间局部性**：刚被访问的数据很可能很快再次被访问，例如循环中反复使用的权重。
-- **空间局部性**：相邻地址的数据很可能被一起访问，例如矩阵不同行的元素。
+- **空间局部性**：相邻地址的数据很可能被一起访问，例如行主序矩阵中同一行的相邻元素。
 
 GPU 也可以通过分层存储来利用这些局部性：
 - **L2 缓存**主要利用时间局部性，自动缓存被反复访问的全局数据（如模型权重），减少对高延迟 HBM 的访问。
@@ -326,15 +326,15 @@ Tensor Core 则采用 MMA 执行模型，以 warp 级矩阵乘加指令的形式
 
 常见的低精度格式：
 
-| 精度类型 | 位数 | 表示范围 | 典型场景 | 速度提升 |
-|---------|------|----------|----------|----------|
-| **FP32** | 32 位 | 3.4×10³⁸ | 传统训练，精度敏感 | 基准 |
-| **FP16** | 16 位 | 6.5×10⁴ | 通用训练/推理 | 2-4 倍 |
-| **BF16** | 16 位 | 3.8×10³⁸ | AI 训练首选 | 2-4 倍 |
-| **TF32** | 19 位 | 3.4×10³⁸ | A100+ 默认格式 | 5-10 倍 |
-| **INT8** | 8 位 | ≈256 | 量化推理 | 8-16 倍 |
-| **INT4** | 4 位 | 16 | 极致推理 | 16-32 倍 |
-| **FP8** | 8 位 | 动态范围 | Hopper/Blackwell | 10-20 倍 |
+| 精度类型 | 位数 | 典型数值范围 | 典型场景 | 硬件算力特点（以 Tensor Core 为例） |
+|---------|------|-------------|----------|------------------------------------|
+| **FP32** | 32 位 | ±3.40×10³⁸ | 传统训练、精度敏感操作 | 基准（CUDA Core） |
+| **TF32** | 19 位计算（32 位存储） | ±3.40×10³⁸ | Ampere+ 矩阵乘加速（需显式开启） | A100 稠密峰值 8× FP32（不减少显存占用） |
+| **FP16** | 16 位 | ±6.55×10⁴ | 混合精度训练/推理 | A100 稠密峰值 16× FP32，显存与带宽减半 |
+| **BF16** | 16 位 | ±3.39×10³⁸ | 大模型训练首选 | A100 稠密峰值 16× FP32，显存与带宽减半 |
+| **FP8** | 8 位 | E4M3 ±448 / E5M2 ±57344 | Hopper/Blackwell 训练与推理 | H100 稠密峰值约 2× FP16 |
+| **INT8** | 8 位 | -128 ~ 127（有符号） | 量化推理 | A100 稠密峰值 32× FP32 |
+| **INT4** | 4 位 | -8 ~ 7（有符号） | 极致权重量化推理 | 显存占用为 FP16 的 1/4 |
 
 低精度虽然能显著降低数据搬运量和计算开销，但也会损失一定的数值精度，这是正确性与效率之间的权衡。因此在实际训练和推理中，通常采用**混合精度**计算：关键路径传输使用低精度加速，累加和部分敏感操作保持较高精度，以兼顾性能与稳定性。
 
@@ -350,11 +350,11 @@ Tensor Core 则采用 MMA 执行模型，以 warp 级矩阵乘加指令的形式
 
 Tensor Core 是 NVIDIA 为低精度矩阵乘专门设计的硬件，并非简单缩小版 FP32 单元。
 
-A100 Tensor Core 峰值性能（密集）参考：
+A100 峰值算力（稠密）参考：
 
 | 精度 | 峰值算力 | 相对 FP32 CUDA Core |
 |------|----------|---------------------|
-| FP32 | 19.5 TFLOPS | 1×（基准） |
+| FP32（CUDA Core） | 19.5 TFLOPS | 1×（基准） |
 | TF32 | 156 TFLOPS | 8× |
 | FP16 / BF16 | 312 TFLOPS | 16× |
 | INT8 | 624 TOPS | 32× |
@@ -419,11 +419,11 @@ A100 Tensor Core 峰值性能（密集）参考：
 </div>
 
 
-三个 sigmoid 层层堆叠。前向传播时计算并存储中间激活值 S1、S2，最终得到输出；反向传播时需要读取这些存储的激活值来计算梯度。整个过程涉及多次全局内存读写（共约 8 次）。
+三个 sigmoid 层层堆叠。前向传播时计算并存储中间激活值 S1、S2，最终得到输出；反向传播时需要读取这些存储的激活值来计算梯度。若将前向、反向各自融合，不计上游梯度 $D_{\text{out}}$ 时共需 8 次全局内存读写（计入 $D_{\text{out}}$ 读取则为 9 次）。
 
-**重计算的核心**是前向时不存储 S1 和 S2，只保留输入 $x$ 和最终输出。反向传播时，利用输入 $x$ 和上游传来的梯度 $D_{out}$ ，在本地内存中就需要**动态重新计算三个 sigmoid，再完成梯度计算**。
+**重计算的核心**是前向时不存储 S1 和 S2，只保留输入 $x$ 和最终输出。反向传播时，利用输入 $x$ 和上游传来的梯度 $D_{\text{out}}$，在片上寄存器/共享内存中**动态重新计算三个 sigmoid，再完成梯度计算**。
 
-这个方法把内存访问量降到原来的 5/8，代价是多算三次 sigmoid。**当计算单元因内存带宽瓶颈而闲置时，用过剩的算力换取紧缺的内存带宽，往往会划算一些**。
+这个方法把全局内存访问量从 8 次降到 4 次（若计入两种方案都需读取的上游梯度 $D_{\text{out}}$，则从 9 次降到 5 次），代价是在反向传播中多算三次 sigmoid。**当计算单元因内存带宽瓶颈而闲置时，用过剩的算力换取紧缺的内存带宽，往往会划算一些**。
 
 ---
 
@@ -540,37 +540,33 @@ FlashAttention并不改变Attention的渐进计算复杂度（FLOPs仍为 $O(N^2
   <p><em>图26.注意力运行时间与显存对比</em></p>
 </div>
 
-根据图 26 的分析可以发现，尽管不同Attention实现方法的运行时间相差不大，但FlashAttention的显存占用明显更低，约为其他实现的一半。因此，在长序列场景下FlashAttention具有更好的可扩展性和更高的资源利用效率。
+根据图 26 可以发现，FlashAttention 的注意力显存占用随序列长度线性增长，比 PyTorch 标准精确注意力最多节省约 20 倍，甚至比线性近似注意力方法 Linformer 也低约 2 倍；在运行时间（注意左图纵轴为对数坐标）方面，它显著快于 PyTorch、Megatron 等精确注意力实现，仅在序列更长时被 Linformer、Block-Sparse FlashAttention 等近似/稀疏方法反超（图中红圈标出交叉点）。因此，在长序列场景下 FlashAttention 具有更好的可扩展性和更高的资源利用效率。
 
 ### 8.1 FlashAttention V1计算原理
 
-其中Q、K、V均 $∈R^{Nxd}$ （N行是token表示结构，d列是token属性特征表示），而 $i∈N，j∈d$ 以下表示底层支持因果建模计算过程（带有mask）：
+其中 $Q, K, V \in \mathbb{R}^{N \times d}$（$N$ 为序列长度，$d$ 为单头特征维度）；将 $Q$ 划分为 $T_r$ 块（下标 $i \in \{1, \dots, T_r\}$），将 $K, V$ 划分为 $T_c$ 块（下标 $j \in \{1, \dots, T_c\}$）。以下为支持因果掩码的 FlashAttention V1 前向计算过程：
 
 ```text
-# 初始化
-m_i = -inf
-l_i = 0
-O_i = 0
-for each K,V block i:
-    load K_i, V_i
-    m_i = -inf      
-    l_i = 0         
-    O_i = 0         
+# 在 HBM 中初始化所有 Q 块对应的输出和统计量
+O = 0, l = 0, m = -inf
 
-    for each Q block j:
-        if causal and j > i:
+for j = 1 .. T_c:                         # 外循环：遍历 K, V 块
+    load K_j, V_j from HBM to SRAM
+
+    for i = 1 .. T_r:                     # 内循环：遍历 Q 块
+        if causal and j > i:              # 跳过未来 Key 块（Key 位置 > Query 位置）
             continue
 
-        load Q_j
-        S_{ij} = Q_j @ K_i^T      # (B_r, B_c)
+        load Q_i, O_i, l_i, m_i from HBM to SRAM
+        S_ij = Q_i @ K_j^T / sqrt(d)      # (B_r, B_c)
 
         if causal and i == j:
-            apply mask to S_{ij}
+            apply causal mask to S_ij
 
-        # softmax累加 → 归约
-        update m_i, l_i, O_i(online softmax)
+        # 使用 online softmax 更新 m_i, l_i, O_i
+        update m_i, l_i, O_i (online softmax)
 
-    write O_i to HBM
+        write updated O_i, l_i, m_i back to HBM
 ```
 
 > 为什么FlashAttention V1要分块（tile/block）?
@@ -587,21 +583,25 @@ for each K,V block i:
 
 online softmax与标准softmax在数学上完全等价，二者都需要进行全局归一化。不同之处在于，`online softmax`采用流式（streaming）计算方式，在遍历过程中动态维护当前最大值和归一化因子（指数累加和），从而无需存储完整的中间结果，这种流式特性使其能够与分块计算自然结合。在FlashAttention中，Attention分数按tile逐块计算，并在块间持续更新最大值和归一化因子实现跨块的全局归一化。
 
-**online softmax在6.7.1 FlashAttention V1计算作用过程详细分析：**
+**online softmax 在 8.1 节 FlashAttention V1 单步更新中的计算过程：**
 
 ```text
-m_{ij} = rowmax(S_{ij})
-m_new = max(m_i, m_{ij})
+m_ij  = rowmax(S_ij)
+m_new = max(m_i, m_ij)
 
-l_i = exp(m_i - m_new) * l_i 
-  + sum(exp(S_ij - m_new), axis=1)
+alpha = exp(m_i - m_new)
+P_ij  = exp(S_ij - m_new[:, None])
+l_new = alpha * l_i + rowsum(P_ij)
 
-O_i = exp(m_i - m_new) * O_i 
-  + exp(S_{ij} - m_new) @ V_j
+# V1 每步将归一化后的 O_i 写回 HBM，因此旧 O_i 需先乘回旧 l_i，再除以 l_new
+O_i = (alpha * l_i)[:, None] / l_new[:, None] * O_i \
+      + (P_ij @ V_j) / l_new[:, None]
 
 m_i = m_new
-O_i = O_i / l_i
+l_i = l_new
 ```
+
+> 注：在 8.3 节的 FlashAttention V2 中，由于 $O_i$ 全程留在片上寄存器中，可将除以 $l_i$ 推迟到整个 K/V 循环结束后执行一次，从而省去每步乘除 $l_i$ 的非矩阵乘开销。
 
 *因此online softmax成为`FlashAttention V1`在不显式构造整个注意力矩阵情况下完成精确Attention计算的关键组件。*
 
@@ -611,28 +611,21 @@ O_i = O_i / l_i
 
 FlashAttention V1 通过分块和在线 softmax 解决了注意力计算的显存瓶颈，但其循环顺序和并行策略并未充分发挥现代 GPU（尤其是 A100 及后续架构）中矩阵乘法（Tensor Core）的峰值吞吐能力。V2 在保持 V1 核心思想的基础上，对算法进行了深度重构，实现了**更高效的并行**与**更低的非矩阵乘法开销**。
 
-**FlashAttention V2 核心改进：对 Q 做分块并行处理（改变循环顺序 + split-KV）**
+**FlashAttention V2 核心改进：交换循环顺序 + 沿 Q 维度跨块并行 + 块内 split-Q**
 
-FlashAttention V1 采用 **外循环遍历 $K/V$ 块、内循环遍历 $Q$ 块** 的方式。对每个 $Q_i$，线程块必须串行扫描全部 $K_j, V_j$ ，才能把 online softmax 的相关状态（max、sum、rescale）更新完。虽然这避免了存储完整注意力矩阵、大幅降低了 HBM 访问，但带来了严重的**数据依赖链**：
+FlashAttention V1 采用 **外循环遍历 $K/V$ 块、内循环遍历 $Q$ 块** 的方式：不仅每个 $Q_i$ 块的 $O_i, l_i, m_i$ 需要在内循环中反复读写 HBM，而且跨线程块仅沿 batch 和 head 维度并行，在长序列、小 batch 场景下无法填满全部 SM；此外，V1 在线程块内把 $K/V$ 切分给不同 warp（split-K），导致各 warp 必须通过共享内存同步归约结果。同时，每步都对 $O_i$ 乘除归一化因子 $l_i$，带来了额外的非矩阵乘（non-matmul）标量/向量运算开销。
 
-```
-matmul → 归约(max/sum) & rescale → matmul → 归约 & rescale → …
-```
+**FlashAttention V2 把循环顺序改为 $Q$ 在外层、$K/V$ 在内层**，并从三个层面重构并行与计算：
 
-这些非 matmul 的标量更新与跨块依赖，显著拉低了 Tensor Core 利用率，也限制了算子融合与并行调度空间。
+1. **减少非矩阵乘 FLOPs 与 HBM 写回**：外层遍历 $Q$ 块、内层遍历 $K/V$ 块，每个 $Q_i$ 的未归一化输出累加器 $\tilde{O}_i$ 全程留在片上寄存器中，内循环不再反复乘除 $l_i$，仅在遍历完所有 $K/V$ 块后做一次末端归一化并写回 HBM（且只需保存对数和指数 $L_i = m_i + \log l_i$ 供反向传播使用）。
+2. **跨线程块沿 $Q$ 序列维度并行**：除 batch 和 head 维度外，将不同的 $Q_i$ 块分配给不同线程块并行执行，显著提高长序列、小 batch 场景下的 SM 占用率。（注：在推理解码 $Q$ 很短时再沿 KV 维度跨线程块切分并归约的做法属于后续的 **Flash-Decoding**。）
+3. **线程块内改用 split-Q 划分 warp**：取代 V1 的块内 split-K，V2 在线程块内将 $Q_i$ 切分给各 warp，所有 warp 共享读取同一批 $K_j, V_j$，直接独立计算各自负责的输出行，彻底消除 warp 间共享内存归约通信。
 
-**FlashAttention V2 把基本数据加载顺序改为 $Q$ 在外层、$K/V$ 在内层**，并引入更激进的并行策略：
-
-1. **循环顺序反转**：同一个 $Q_i$ 不再由单个线程块串行扫完全部 KV，而是把 KV 维度切分给多个线程块并行处理（split-KV）。
-2. **保留 online softmax 的数学形式**，但把原先“沿 KV 维度的串行依赖”转化为：
-   - 各线程块独立计算局部 attention 与局部 statistics（max/sum）；
-   - 最后做一次跨线程块的归约与 rescale。
-
-这个处理，让计算并行度显著提高，从而使 Tensor Core 的利用率与吞吐量显著提高。
+这些改进显著降低了非矩阵乘与通信开销并提升了并行度，从而使 Tensor Core 的利用率与吞吐量大幅提高。
 
 
 ```text
-for each Q block i in parallel:              # V2的核心：Q 维度并行
+for each Q block i in parallel:              # V2的核心：沿 Q 序列维度跨块并行
     load Q_i into SRAM                      
 
     # 初始化
@@ -643,7 +636,7 @@ for each Q block i in parallel:              # V2的核心：Q 维度并行
     for each K,V block j:
         load K_j, V_j into SRAM             
 
-        S_ij = Q_i @ K_j^T                  # Tensor Core
+        S_ij = Q_i @ K_j^T / sqrt(d)        # Tensor Core
         m_ij = rowmax(S_ij)                
         m_new = max(m_i, m_ij)
         
@@ -655,42 +648,40 @@ for each Q block i in parallel:              # V2的核心：Q 维度并行
         # 更新归一化因子
         l_new = alpha * l_i + l_ij         
 
-        # 更新输出（核心优化点之一），online softmax累加
+        # 更新未归一化输出累加器（延迟除以 l_i 至循环结束）
         O_i = (alpha[:, None] * O_i) + (P_ij @ V_j)
         m_i = m_new
         l_i = l_new
 
-    # 末端归约
+    # 末端一次性归一化并写回 HBM
     O_i = O_i / l_i[:, None]
     write O_i back to HBM
 ```
 
-**V1 → V2性能提升的原因：**
+**V1 → V2 性能提升的原因：**
 
-(1). **降低非矩阵计算对执行的干扰（而非减少其总量）**
+(1). **减少非矩阵乘（non-matmul）FLOPs**
 
-在V1中，每处理一个 $K, V$ 块，都需要对当前 $Q_i$ 的统计量（$m_i, l_i$）进行在线更新，并对累积输出执行重缩放操作，这些标量、向量运算会频繁穿插在矩阵乘法之间，形成计算数据依赖链。
+在 A100 上，FP16 Tensor Core 矩阵乘峰值高达 312 TFLOPS，而普通 FP32 非矩阵乘算力仅 19.5 TFLOPS（相差 16 倍）。V2 推迟输出归一化、仅在循环末端除以 $l_i$ 一次，直接减少了非矩阵乘运算总量，避免了低吞吐的标量/向量操作拖慢整体执行。
 
-(2). **V2并未减少这些操作的数学次数（仍然是 $T_q \times T_{kv}$ 级别）**
+(2). **沿 $Q$ 序列维度提升跨块并行度**
 
-是将原本沿 $K,V$ 维度的串行依赖转化为并行计算，*从而减少这些非matmul操作对执行调度的阻塞，提高整体吞吐*。
+当 batch 较小、序列较长时，仅按 `batch × head` 切分无法充分填满 GPU 的全部 SM。V2 在前向和反向传播中进一步沿序列长度（$Q$ 块）切分线程块，大幅提升 SM 利用率。
 
-(3). **提升Tensor Core利用率（来自调度与并行重构，而非“批量提交”）**
+(3). **块内 split-Q 消除 warp 间共享内存归约**
 
-$Q_i K_j^T$ 和后续的 $P_{ij} V_j$ 本身始终是矩阵乘法，V1与V2在算子层面并无变化。性能差异主要来自执行方式：
+$Q_i K_j^T$ 和后续的 $P_{ij} V_j$ 本身始终是矩阵乘法，V1 与 V2 在数学上完全等价。性能差异除上述两点外，还来自块内 warp 划分方式：
 
-   - V1中，由于**online softmax 的逐块依赖**，matmul与标量更新交替执行限制了Tensor Core 的持续工作能力；
-   - V2通过**增加并行线程块（尤其是split-KV）**，让更多matmul可以在不同SM上同时进行，**从而提高Tensor Core的整体占用率**。
+   - V1 在块内按 split-K 切分 $K, V$ 给不同 warp，每次得到局部 $P_{ij}V_j$ 后必须写回共享内存再同步归约；
+   - V2 改为按 **split-Q** 切分 $Q_i$ 给各 warp，各 warp 共同读取 $K_j, V_j$ 并独立累加自身负责的输出行，消除了 warp 间同步与共享内存写回开销，从而显著提高 Tensor Core 的实际利用率。
 
 > 值得注意的是，**SM的整体占用率并不等同于其实际计算单元的利用率**。即使线程块已充分填满SM，如果数据加载与计算之间存在同步等待，仍会导致Tensor Core等执行单元出现空闲。而FlashAttention V3正是在这一背景下提出，**通过引入异步执行与流水线机制，进一步提升计算与数据传输的重叠程度，减少硬件空闲**。
 
-因此，V2提升的本质是：**更多并行matmul + 更少串行依赖，而不是单线程内“批量提交” 的matmul。**
-
-> 一句话对比V1、V2版本——FlashAttention V2的本质不是减少FLOPs，而是把“online softmax的时间串行依赖”改写成“空间并行”。
+因此，V2 提升的本质是：**减少非矩阵乘开销 + 沿序列维度扩展跨块并行 + 块内 split-Q 消除 warp 间通信归约**。
 
 **分块大小与硬件适配**
 
-V2 对分块大小进行了精细调整，以匹配 GPU 的 SRAM 容量和寄存器资源。以 A100 为例，每个 SM 拥有 192KB 共享内存，V2 选择 $B_r$（$Q$ 块行数）和 $B_c$（$K, V$ 块行数）使得 $Q_i, K_j, V_j$ 以及中间统计量能完全容纳在共享内存中，同时为寄存器溢出留出余量。对于序列长度 4096、头维度 128 的典型配置，V2 将 $B_r$ 设为 128，$B_c$ 设为 128，每个块的计算恰好适配 A100 的 Tensor Core 指令粒度。
+V2 对分块大小进行了精细调整，以匹配 GPU 的 SRAM 容量和寄存器资源。以 A100 为例，每个 SM 的 L1 缓存与共享内存合计 192KB（其中共享内存最高可配置为 164KB，单块上限 163KB），V2 选择 $B_r$（$Q$ 块行数）和 $B_c$（$K, V$ 块行数）使得 $Q_i, K_j, V_j$ 以及中间统计量能完全容纳在共享内存中，同时兼顾寄存器压力以维持足够占用率。对于序列长度 4096、头维度 128 的典型配置，V2 将 $B_r$ 设为 128，$B_c$ 设为 128，每个块的计算恰好适配 A100 的 Tensor Core 指令粒度。
 
 **性能表现**
 
@@ -718,37 +709,42 @@ FlashAttention V3**并不是建立在“Q 外循环、K/V内循环”的顺序�
 **从而显著减少因数据等待导致的SM空闲周期，使GPU执行任务的周期更加接近理想的持续计算状态。**
 
 ```text
-# 初始化double buffer
+# 初始化 double buffer（实际 FA3 通常采用多级环形缓冲区 + 生产者/消费者 warpgroup 分离）
 buffer_K[2], buffer_V[2]
 
-for each Q block i:
+for each Q block i in parallel:
     load Q_i
+    m_i = -inf; l_i = 0; O_i = 0
 
     async_load(buffer_K[0], buffer_V[0])
+    wait_for(buffer_K[0], buffer_V[0])             # 确保首块数据就绪
 
     for j in range(num_blocks):
-
         curr = j % 2
         next = (j + 1) % 2
 
-        # 生产者，提前加载下一块
+        # 生产者 warpgroup：经 TMA 预取下一块
         if j + 1 < num_blocks:
             async_load(buffer_K[next], buffer_V[next])
 
-        # 消费者，使用当前buffer计算
-        S_ij = wgmma(Q_i, buffer_K[curr])
+        # 消费者 warpgroup：使用当前就绪 buffer 执行异步 WGMMA
+        S_ij = wgmma(Q_i, buffer_K[curr]^T) / sqrt(d)
+        m_new = max(m_i, rowmax(S_ij))
+        alpha = exp(m_i - m_new)
+        P_ij  = exp(S_ij - m_new[:, None])
+        l_i   = alpha * l_i + rowsum(P_ij)
+        O_i   = alpha[:, None] * O_i + wgmma(P_ij, buffer_V[curr])
+        m_i   = m_new
 
-        update m_i, l_i   # softmax reduce
+        # 仅当存在下一块时，等待下一块数据就绪
+        if j + 1 < num_blocks:
+            wait_for(buffer_K[next], buffer_V[next])
 
-        O_i += wgmma(P_ij, buffer_V[curr])
-
-        # 只在必要时同步（避免stall）
-        wait_for(buffer_K[next])
-
-    write O_i
+    O_i = O_i / l_i[:, None]
+    write O_i to HBM
 ```
 
-**WGMMA（Warpgroup Matrix Multiply-Accumulate）** 是 H100 引入的新型指令，它将一组 warp（32 个线程）组织为 warpgroup（4 个 warp，共 128 线程），并在硬件层面直接支持**异步执行**。V3 将 $Q_i K_j^T$ 的矩阵乘法拆分为多个 WGMMA 指令，这些指令在 Tensor Core 中执行的同时，CPU 可以继续发射后续的数据加载指令，实现计算与数据传输的 **完全重叠**。通过精心设计流水线阶段（通常为 2~3 级），V3 使得 SM 的利用率从 **V2 的约 60% 提升至 80% 以上**。
+**WGMMA（Warpgroup Matrix Multiply-Accumulate）** 是 H100 引入的新型指令，它将一组 warp（32 个线程）组织为 warpgroup（4 个 warp，共 128 线程），并在硬件层面直接支持**异步执行**。V3 将矩阵乘法拆分为异步 WGMMA 指令在 Tensor Core 中执行，同时由同一线程块内的**生产者 warpgroup 通过 TMA 发起后续数据块的异步加载**，实现计算与数据搬运的高度重叠。结合多级流水线与 warp 专精，V3 在 H100 上将 FP16 计算利用率从 **V2 的约 35% 提升至约 75%（最高约 740 TFLOPS）**。
 
 **H100对FP8的低精度支持和混合精度**
 
@@ -756,20 +752,20 @@ H100的第四代Tensor Core在**FP8精度下的理论吞吐量是FP16的两倍**
 
 因此 V3 采用**混合精度策略**就可以提升性能：
 
-矩阵乘法 $QK^T$ 使用FP8执行，充分利用Tensor Core的高吞吐，**累加器** 保持FP 16或BF 16精度，避免FP8累加时的精度损失。**Softmax 计算**提升到FP32进行，保证指数运算的数值稳定性（softmax 中的指数和除法极易在低精度下溢出）。同时输出 $PV$ 可选择性转换为FP8，以适应后续层。
+矩阵乘法 $QK^T$ 与 $PV$ 均可使用 FP8 在 Tensor Core 上执行，并以 **FP32 累加器** 累加（Hopper FP8 WGMMA 硬件支持 FP32/FP16 累加，不支持 BF16 累加）；**Softmax 计算**提升到 FP32 进行以保证数值稳定性（softmax 中的指数和除法极易在低精度下溢出），随后再将注意力权重 $P$ 量化为 FP8 参与 $PV$ 矩阵乘，最终输出按需写回 BF16/FP16。
 
 此外，V3 实现了 **动态缩放因子** 管理。由于 FP8 的表示范围有限（E4M3 约 -448 到 448，E5M2 约 -57344 到 57344），在计算 $QK^T$ 前需要根据输入范围确定缩放因子，防止溢出。V3 按块（tile）动态计算缩放因子，并在流水线中传递，确保 FP8 计算的精度与 FP16 相当。
 
 **块布局与寄存器优化**
 
-H100 的每个 SM 拥有 256KB 共享内存（比 A100 的 192KB 更大），且寄存器文件也更为充裕。V3 重新调整了分块大小 $B_r$（ $Q$ 块行数）和 $B_c$（ $K, V$ 块行数），使其更好地适配 H100 的 WGMMA 指令粒度（WGMMA 要求矩阵维度为 64 的倍数）以及共享内存容量。典型配置下（序列长度 8192，头维度 128），$B_r$ 设为 128， $B_c$ 设为 64，使得每个 warpgroup 负责的矩阵乘法恰好与共享内存的 bank 对齐。
+H100 每个 SM 拥有 256KB 的 L1/共享内存空间，其中共享内存最高可配置为 228KB（大于 A100 的 164KB；两者单 SM 寄存器文件容量相同，均为 256KB）。V3 重新调整了分块大小 $B_r$（$Q$ 块行数）和 $B_c$（$K, V$ 块行数），使其更好地适配 H100 的 WGMMA 指令形状（`m64nNkK`，其中 $M=64$，$N$ 为 8 的倍数，$K=16$（FP16/BF16）或 $32$（FP8））以及共享内存容量。典型配置下（序列长度 8192，头维度 128），$B_r$ 设为 128，$B_c$ 设为 64，使得每个 warpgroup 负责的矩阵乘法恰好与共享内存的 bank 对齐。
 
-更重要的是，V3 对寄存器使用进行了精细控制，**避免寄存器溢出**（register spilling）到本地内存（L1缓存）。通过将中间统计量（ $m_i, l_i, O_i$ 的部分累加）尽量驻留在寄存器中，V3减少了不必要的内存访问，进一步提升了流水线效率。
+更重要的是，V3 对寄存器使用进行了精细控制，**避免寄存器溢出**（register spilling）到本地内存（Local Memory，物理上位于片外显存，仅经 L1/L2 缓存，一旦未命中代价极高）。通过将中间统计量（$m_i, l_i, O_i$ 的部分累加）尽量驻留在寄存器中，V3 减少了不必要的内存访问，进一步提升了流水线效率。
 
 **性能表现上计算效率和速度、长序列能力都有提升**
 
-- **计算效率**：在 H100 SXM 上，使用 FP8 时，V3 的 TFLOPS 利用率可达 **75%~80%**，接近理论峰值。这意味着注意力计算几乎不再受内存带宽限制，而是完全由计算能力驱动。
-- **速度提升**：相比 V2 在 H100 上的 FP16 实现，V3 的 FP8 版本速度提升约 **1.5~2 倍**；即使在相同 FP16 精度下，V3 的异步优化也能带来约 **1.3 倍** 的加速。
+- **计算效率**：在 H100 SXM 上，V3 的 FP16 实现最高可达约 **740 TFLOPS（约 75% 理论峰值利用率）**，FP8 实现吞吐接近 **1.2 PFLOPS（约 60% FP8 峰值利用率）**。
+- **速度提升**：在同为 FP16 精度下，V3 相比 V2 在 H100 上加速约 **1.5~2.0 倍**；启用 FP8 后吞吐可进一步提升至接近 1.2 PFLOPS。
 - **长序列能力**：在 128k 甚至 1M 长度的序列上，V3 仍能保持极高的吞吐，使得超长上下文模型的训练和推理成本大幅降低。单卡 H100 80GB 可稳定训练 256k 长度的模型。
 
 FlashAttention V3是算法与硬件深度协同设计的典范。它通过**异步WGMMA流水线**解耦了数据加载与计算，利用**FP8混合精度**释放了H100的低精度算力，并通过精细的**块布局与寄存器优化**消除了内存瓶颈。这一系列改进使得注意力计算不再是Transformer长上下文扩展的阻碍，而是成为能够充分利用硬件极限的“高性能组件”。V3的诞生，直接支撑了当前工业界100k~1M上下文窗口的大语言模型的工程实现。
@@ -866,7 +862,7 @@ PagedAttention 将显存管理从**以请求为单位的静态圈地转变为以
 
 **PagedAttention 则着眼于整个生成生命周期中的显存管理效率**，属于系统级的宏观设计。它并不改变 Attention 的数学计算公式，而是将 KV Cache 组织为固定大小的物理块（page），并通过逻辑 block table 实现逻辑顺序与物理顺序的解耦。这种分页结构有效缓解了显存碎片问题，支持动态批处理与长上下文推理，从而提升显存利用率与并发吞吐能力。PagedAttention 解决的是 **“存得更高效”** 的问题。
 
-从几个关键维度来看，二者的差异更为清晰。在优化目标上，FlashAttention **专注于单次 forward 的 IO 复杂度**，而 PagedAttention **致力于整个生成生命周期的内存管理**。在时间尺度上，前者是 micro-level（算子级）的优化，后者是 macro-level（系统级）的优化。在影响对象上，FlashAttention 作用于 attention kernel 本身，PagedAttention 则管理 KV Cache 的生命周期。此外，FlashAttention 对训练和推理均有影响，而 PagedAttention 基本仅适用于推理场景；FlashAttention 不依赖 decoder-only 架构，PagedAttention 则对此有强依赖。
+从几个关键维度来看，二者的差异更为清晰。在优化目标上，FlashAttention **专注于单次 forward 的 IO 复杂度**，而 PagedAttention **致力于整个生成生命周期的内存管理**。在时间尺度上，前者是 micro-level（算子级）的优化，后者是 macro-level（系统级）的优化。在影响对象上，FlashAttention 作用于 attention kernel 本身，PagedAttention 则管理 KV Cache 的生命周期。此外，FlashAttention 对训练和推理均有影响，而 PagedAttention 基本仅适用于推理场景；FlashAttention 既可用于编码器也可用于解码器，而 PagedAttention 主要面向**带 KV Cache 的自回归解码过程**（最常见于 decoder-only 大模型，也可扩展到 encoder-decoder 模型的解码器端）。
 
 在实际的推理框架中，二者通常**协同使用**，以**同时优化单请求延迟与整体吞吐量**。但值得注意的是，PagedAttention 通过间接寻址引入了 KV cache 的非连续物理布局，这可能破坏 FlashAttention 对连续内存访问与 memory coalescing 的假设。因此，在联合使用时，FlashAttention kernel 通常需要以 page 为最小 streaming 计算单元进行适配，或者确保 block_size 与 tile_size 相近，以维持共享内存利用率和访存效率。
 
@@ -897,14 +893,16 @@ PagedAttention 将显存管理从**以请求为单位的静态圈地转变为以
 ## 参考资料
 
 - [FlashAttention原理](https://arxiv.org/pdf/2205.14135)
+- [FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning](https://arxiv.org/abs/2307.08691)
+- [FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision](https://arxiv.org/abs/2407.08608)
 - [PagedAttention原理](https://arxiv.org/pdf/2309.06180)
 - [NVIDIA A100 Tensor Core GPU Architecture](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf)
-- [GPU 架构与内存分析资料（arXiv:2405.11425）](https://ar5iv.labs.arxiv.org/html/2405.11425#1)
-- [NVIDIA A100 ensor Core GPU](https://images.nvidia.cn/aem-dam/en-zz/Solutions/data-center/a100/nvidia-a100-datasheet-nvidia-a4-2188504-r5-zhCN.pdf#1#1)
+- [Demystifying the Nvidia Ampere Architecture through Microbenchmarking and Instruction-level Analysis (arXiv:2208.11174)](https://arxiv.org/abs/2208.11174)
+- [NVIDIA A100 Tensor Core GPU](https://images.nvidia.cn/aem-dam/en-zz/Solutions/data-center/a100/nvidia-a100-datasheet-nvidia-a4-2188504-r5-zhCN.pdf#1#1)
 - [英伟达技术博客](https://developer.nvidia.com/blog/using-tensor-cores-in-cuda-fortran/)
 - [斯坦福大学cs336中的数据](https://cs336.stanford.edu/)
 - [NVIDIA Ampere 架构详解](https://developer.nvidia.com/blog/nvidia-ampere-architecture-in-depth/)
 - [NVIDIA Ampere GPU 架构应用优化](https://developer.download.nvidia.cn/video/gputechconf/gtc/2020/presentations/s21819-optimizing-applications-for-nvidia-ampere-gpu-architecture.pdf?ref=blog.paperspace.com#3#1)
 - [NVIDIA GPU 每线程寄存器限制讨论](https://forums.developer.nvidia.com/t/whats-the-max-register-number-that-causes-slowdown/234969#main-container)
-- [FlashAttention.ipynb](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/zh/chapter6/Flashattention.ipynb)
+- [FlashAttention.ipynb](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter6/Flashattention.ipynb)
 - [Ascend NPU 大语言模型部署教程](https://github.com/datawhalechina/self-llm/blob/master/support_model_Ascend.md)
