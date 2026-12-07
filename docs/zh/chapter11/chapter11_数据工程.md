@@ -61,7 +61,7 @@
 
 - **后训练（Tülu 3 三阶段对齐，图 4）**：
   - **SFT**：OLMo 2 7B/13B 使用约 **93.9 万条**（939,344；1B/32B 用进一步过滤的约 86.6 万条）指令数据，其中约 **28.5 万条**由 PersonaHub 合成，其余来自 WildChat、FLAN v2、Aya、Evol CodeAlpaca 等。
-  - **DPO**：从二十余个模型池及 OLMo 2 自身 SFT 模型采样候选回复，借 UltraFeedback 流程由 GPT-4o 打分构建专属偏好集（约 42.5 万条提示，UltraFeedback 仅作提示来源之一）。
+  - **DPO**：从二十余个模型池及 OLMo 2 自身 SFT 模型采样候选回复，借 UltraFeedback 流程由 GPT-4o 打分构建专属偏好集（Tülu 3 原配方提示池约 42.5 万条；OLMo 2 调整后 7B/13B 分别使用 36.67 万 / 37.77 万条提示、开源偏好集约 37.8 万对，UltraFeedback 仅作提示来源之一）。
   - **RLVR（可验证奖励强化学习）**：在 GSM8K、MATH 及精确指令遵循等有客观判定标准的任务上强化推理稳定性。
 
 6. **Qwen3（超大规模多语与合成协同）**：预训练总规模约 **36 万亿 tokens**（覆盖 **119 种语言与方言**），分三阶段预训练加四阶段后训练：
@@ -591,7 +591,7 @@ class FastTextClassifier(nn.Module):
 
 </details>
 
-> **完整训练与推理脚本**：参见 [FastText.py](./FastText.py)。运行后对 `"I hate this product"` 输出示例：`预测概率: 正面=0.0136, 负面=0.9864 | 预测类别: 负面`。演示语料与哈希桶（16 桶）规模极小，仅用于验证原理；工业级数据过滤通常设置千万级哈希桶，并固定确定性哈希与随机种子保证跨进程可复现。
+> **完整训练与推理脚本**：参见 [FastText.py](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter11/FastText.py)。运行后对 `"I hate this product"` 输出示例：`预测概率: 正面=0.0136, 负面=0.9864 | 预测类别: 负面`。演示语料与哈希桶（16 桶）规模极小，仅用于验证原理；工业级数据过滤通常设置千万级哈希桶，并固定确定性哈希与随机种子保证跨进程可复现。
 
 **3. DSIR（第四级：重要性重采样分布对齐）**
 
@@ -786,7 +786,7 @@ $$
 
 **微型演算：判断单词是否出现过**
 
-设长度为 8 的位数组初始为 `[0, 0, 0, 0, 0, 0, 0, 0]`，两个哈希函数为 `h1(w) = len(w) % 8`、`h2(w) = sum(ord(c)) % 8`（完整脚本见 [Bloom Filter 简化实现示例](./bloom%20Filter简化实现)）：
+设长度为 8 的位数组初始为 `[0, 0, 0, 0, 0, 0, 0, 0]`，两个哈希函数为 `h1(w) = len(w) % 8`、`h2(w) = sum(ord(c)) % 8`（完整脚本见 [Bloom Filter 简化实现示例](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter11/bloom%20Filter%E7%AE%80%E5%8C%96%E5%AE%9E%E7%8E%B0)）：
 
 - **Step 1 插入 `"cat"`**：`h1=3`、`h2=(99+97+116)%8=0`，置位后为 `[1, 0, 0, 1, 0, 0, 0, 0]`。
 - **Step 2 插入 `"dog"`**：`h1=3`（已为 1）、`h2=(100+111+103)%8=2`，置位后为 `[1, 0, 1, 1, 0, 0, 0, 0]`。
@@ -997,7 +997,7 @@ $$
 
 ### 5.2 测试题
 
-1. 虽然对优质数据有概念，但尚未具体讨论其实际形态，比如优质文档应该具备什么特征？
+1. 结合本章介绍的数据清洗与过滤实践，总结一份“优质预训练文档”通常应具备哪些关键特征，并说明启发式规则、困惑度分桶与分类器分别在过滤哪类噪声？
 
 2. 如何从语义层面对数据进行去重处理？
 
@@ -1007,9 +1007,9 @@ $$
 - [Kandpal et al.: Deduplicating Training Data Mitigates Privacy Risks in Language Models](https://arxiv.org/pdf/2202.06539)
 - [LSH数据去重](http://infolab.stanford.edu/~ullman/mmds/ch3n.pdf)
 - [CCNet研究](https://arxiv.org/pdf/1911.00359)
-- [FastText](./FastText.py)
+- [FastText](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter11/FastText.py)
 - [bloom过滤器](https://en.wikipedia.org/wiki/Bloom_filter)
-- [Bloom Filter简化实现示例](./bloom%20Filter简化实现)
+- [Bloom Filter简化实现示例](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter11/bloom%20Filter%E7%AE%80%E5%8C%96%E5%AE%9E%E7%8E%B0)
 - [最新研究（Poisoning Attacks on LLMs Require a Near-constant Number of Poison Samples）](https://arxiv.org/abs/2510.07192)
 - [LLM驱动的科学研究](https://www.weforum.org/stories/2025/12/data-ai-training-synthetic)
 - [LLM数据评估研究](https://arxiv.org/abs/2503.12072)
