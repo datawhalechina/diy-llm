@@ -5,10 +5,12 @@ from transformers import pipeline
 
 # 1. 深度学习模型初始化
 # 初始化命名实体识别（NER）流水线
+# 注：ckiplab/bert-base-chinese-ner 采用 BIOES 标签体系（B-/I-/E-/S-），
+# 如 PERSON（人名）、GPE/LOC/FAC（地名/地理实体），因此设 aggregation_strategy="none" 自行合并 BIOES 区间
 ner_pipeline = pipeline(
     "ner",
     model="ckiplab/bert-base-chinese-ner",
-    aggregation_strategy="simple"  # 替换为当前支持的参数
+    aggregation_strategy="none"
 )
 
 def ner_mask(text: str) -> str:
@@ -17,18 +19,39 @@ def ner_mask(text: str) -> str:
     """
     entities = ner_pipeline(text)
     spans = []
-    
-    # 提取模型识别出的实体及其位置
-    for ent in entities:
-        label = ent["entity_group"]
-        start = ent["start"]
-        end = ent["end"]
 
-        # 映射实体类型到脱敏占位符
-        if label == "PER":  # Person: 人名
-            spans.append((start, end, "[NAME]"))
-        elif label == "LOC":  # Location: 地名/地址
-            spans.append((start, end, "[PLACE]"))
+    # 解析 BIOES 标签并还原完整实体区间
+    cur_type, cur_start, cur_end = None, None, None
+    def flush_entity():
+        nonlocal cur_type, cur_start, cur_end
+        if cur_type == "PERSON":
+            spans.append((cur_start, cur_end, "[NAME]"))
+        elif cur_type in {"GPE", "LOC", "FAC"}:
+            spans.append((cur_start, cur_end, "[PLACE]"))
+        cur_type, cur_start, cur_end = None, None, None
+
+    for ent in entities:
+        raw_label = ent["entity"]
+        start, end = ent["start"], ent["end"]
+        if "-" not in raw_label:
+            flush_entity()
+            continue
+        prefix, ent_type = raw_label.split("-", 1)
+        if prefix == "S":
+            flush_entity()
+            cur_type, cur_start, cur_end = ent_type, start, end
+            flush_entity()
+        elif prefix == "B":
+            flush_entity()
+            cur_type, cur_start, cur_end = ent_type, start, end
+        elif prefix == "I" and cur_type == ent_type:
+            cur_end = end
+        elif prefix == "E" and cur_type == ent_type:
+            cur_end = end
+            flush_entity()
+        else:
+            flush_entity()
+    flush_entity()
 
     # 排序逻辑：按起始位置升序；如果起始位置相同，按长度降序（优先处理长实体）
     spans.sort(key=lambda x: (x[0], -(x[1] - x[0])))
