@@ -290,7 +290,7 @@ PP 虽有气泡，却是跨机扩展的核心支柱：它按层切分参数与�
 另一种突破是**零气泡流水线**（Qi et al., 2024，图 23），它将反向传播拆解为两个独立子任务：
 
 - **$B$（激活梯度传播）**：计算对本层输入的梯度，存在严格跨阶段依赖，必须优先按序回传。
-- **$W$（权重梯度计算）**：仅依赖同微批次前向激活与本层 $B$ 输出，**没有下游阶段依赖**，可延后并精准塞入空闲气泡时段。
+- **$W$（权重梯度计算）**：仅依赖同微批次前向激活与本层 $B$ 算得的中间激活梯度（如 $\nabla_z L$），**不阻塞其他（上游）阶段的反向传播**，可延后并精准塞入空闲气泡时段。
 
 DeepSeek-V3 的 **DualPipe** 在此基础上采用双向送入微批次 + $B/W$ 拆分，兼顾近零气泡与跨节点通信隐藏。
 
@@ -299,7 +299,7 @@ DeepSeek-V3 的 **DualPipe** 在此基础上采用双向送入微批次 + $B/W$ 
 | **GPipe** | 激活 $O(m)$（全微批缓存） | $\frac{p-1}{m+p-1}$（气泡/计算 $= \frac{p-1}{m}$） | 先全前向再全反向，大微批下易显存爆炸 |
 | **1F1B（PipeDream-Flush）** | 激活 $O(p)$（第 $i$ 级存 $p-i$ 份） | 与 GPipe 相同：$\frac{p-1}{m+p-1}$ | 预热-稳态-冷却交替释放激活，气泡总量未减 |
 | **交错 1F1B（Interleaved）** | 激活略高于 1F1B | 按虚拟阶段数 $v$ 降至约 $1/v$ | 每卡持 $v$ 个不连续子层，P2P 通信量增至 $v$ 倍（基数小） |
-| **零气泡（Zero-Bubble）** | 激活接近 1F1B 级别 | 趋近于 0 | 拆分反向为 $B$ 与 $W$，将无下游依赖的 $W$ 填入气泡 |
+| **零气泡（Zero-Bubble）** | 激活接近 1F1B 级别 | 趋近于 0 | 拆分反向为 $B$ 与 $W$，将不阻塞其他阶段回传的 $W$ 填入气泡 |
 | **DualPipe（DeepSeek-V3）** | 激活 $p+1$ 份 + **$2\times$ 参数副本** | 极低（深度重叠通信） | 双向微批次 + $B/W$ 拆分；靠大 EP 摊薄参数副本，工程极复杂 |
 
 （注：工业界 PP 调度实现复杂度极高，业内曾出现某前沿实验室全团队仅两人彻底掌握 PP 底座、一人离职后仅剩单点支撑的案例。）
@@ -775,14 +775,14 @@ print(f"Rank {rank} [after all-gather]: input = {input}, output = {output}", flu
 dist.all_reduce(tensor=tensor, op=dist.ReduceOp.SUM, async_op=False)
 if torch.cuda.is_available():
     torch.cuda.synchronize()
-    dist.barrier()
+dist.barrier()
 
 # 2. 正式计时执行 all_reduce
 start_time = time.time()
 dist.all_reduce(tensor=tensor, op=dist.ReduceOp.SUM, async_op=False)
 if torch.cuda.is_available():
     torch.cuda.synchronize()
-    dist.barrier()
+dist.barrier()
 duration = time.time() - start_time
 ```
 
@@ -798,13 +798,13 @@ def all_reduce(rank: int, world_size: int, num_elements: int):
     dist.all_reduce(tensor=tensor, op=dist.ReduceOp.SUM, async_op=False)
     if torch.cuda.is_available():
         torch.cuda.synchronize()  # 等待CUDA内核完成
-        dist.barrier()            # 等待各进程对齐
+    dist.barrier()            # 等待各进程对齐
     # Perform all-reduce
     start_time = time.time()
     dist.all_reduce(tensor=tensor, op=dist.ReduceOp.SUM, async_op=False)
     if torch.cuda.is_available():
         torch.cuda.synchronize()  # 等待CUDA内核完成
-        dist.barrier()            # 等待各进程对齐
+    dist.barrier()            # 等待各进程对齐
     end_time = time.time()
     duration = end_time - start_time
     print(f"[all_reduce] Rank {rank}: all_reduce(world_size={world_size}, num_elements={num_elements}) took {render_duration(duration)}", flush=True)
@@ -834,7 +834,7 @@ def all_reduce(rank: int, world_size: int, num_elements: int):
 # 测量带宽
 dist.barrier()
 size_bytes = tensor.element_size() * tensor.numel()
-sent_bytes = size_bytes * 2 * (world_size - 1)  # 2x because send input and receive output
+sent_bytes = size_bytes * 2 * (world_size - 1)  # 2x 源于 Reduce-Scatter 与 All-Gather 两阶段
 total_duration = world_size * duration
 bandwidth = sent_bytes / total_duration
 print(f"[all_reduce] Rank {rank}: all_reduce measured bandwidth = {round(bandwidth / 1024**3)} GB/s", flush=True)
@@ -864,7 +864,7 @@ start_time = time.time()
 dist.reduce_scatter_tensor(output=output, input=input, op=dist.ReduceOp.SUM, async_op=False)
 if torch.cuda.is_available():
     torch.cuda.synchronize()
-    dist.barrier()
+dist.barrier()
 duration = time.time() - start_time
 
 # 测量单卡总线带宽（无 2 倍系数，且 sent_bytes 已是单卡发送量）
@@ -886,13 +886,13 @@ def reduce_scatter(rank: int, world_size: int, num_elements: int):
     dist.reduce_scatter_tensor(output=output, input=input, op=dist.ReduceOp.SUM, async_op=False)
     if torch.cuda.is_available():
         torch.cuda.synchronize()  # 等待CUDA核心完成
-        dist.barrier()            # 等待各进程对齐
+    dist.barrier()            # 等待各进程对齐
     # Perform reduce-scatter
     start_time = time.time()
     dist.reduce_scatter_tensor(output=output, input=input, op=dist.ReduceOp.SUM, async_op=False)
     if torch.cuda.is_available():
         torch.cuda.synchronize()  # 等待CUDA核心完成
-        dist.barrier()            # 等待各进程对齐
+    dist.barrier()            # 等待各进程对齐
     end_time = time.time()
     duration = end_time - start_time
     print(f"[reduce_scatter] Rank {rank}: reduce_scatter(world_size={world_size}, num_elements={num_elements}) took {render_duration(duration)}", flush=True)
