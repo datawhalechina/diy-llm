@@ -71,7 +71,7 @@ $$
 "自然语言处理是人工智能的一个重要分支"
 ```
 
-将其分词后，以长度为 4 的上下文窗口直观展示前文与预测标签的对应关系（实际 Transformer 借助因果注意力掩码，单次前向即可并行计算序列所有位置的损失，无需逐窗口重复前向）：
+将其分词后，以长度为 4 的滑动窗口（前 3 个 token 作输入、第 4 个 token 作预测标签）直观展示对应关系（实际 Transformer 借助因果注意力掩码，单次前向即可并行计算序列所有位置的损失，无需逐窗口重复前向）：
 
 | 输入序列 | 预测标签 |
 | --- | --- |
@@ -101,7 +101,7 @@ $$
 | 英文阅读理解（RACE-h / RACE-m） | 准确率 | 46.8 / 58.1（少样本；微调 SOTA 为 90.0 / 93.1） |
 | 翻译（WMT’14 法->英） | BLEU | 39.2（少样本） |
 | 数学加法（2 位 / 3 位） | 准确率 | 100% / 80.4%（少样本；5 位仅 9.3%） |
-| 代码补全（HumanEval） | pass@1 | GPT-3 论文未评测（HumanEval 由 [Codex](https://arxiv.org/abs/2107.03374) 提出）；未微调的 GPT-3 12B 为 0%，经代码微调的 Codex-12B 达 28.8%（pass@100 为 70.2%） |
+| 代码补全（HumanEval） | pass@1 | GPT-3 论文未评测（HumanEval 由 [Codex](https://arxiv.org/abs/2107.03374) 提出）；未微调的 GPT-3 12B 为 0%，经代码微调的 Codex-12B 达 28.8%（Table 1 的 pass@100 为 72.31%，论文摘要中 100 次采样解决率为 70.2%） |
 
 **如何使用 GPT-3 与其产品短板**
 
@@ -181,9 +181,9 @@ $$
 
 劣质数据之所以严重拉低性能，是因为神经网络会直接记忆错误标签、噪声与偏见。
 
-Mohammed、Budach 等（2022）在 [《The Effects of Data Quality on Machine Learning Performance on Tabular Data》](https://arxiv.org/abs/2207.14529) 中跨 10 个公开数据集开展了 **4,905 组**分类、回归与聚类实验。
+Mohammed、Budach 等（2025，初版预印本 2022）在 [《The Effects of Data Quality on Machine Learning Performance on Tabular Data》](https://arxiv.org/abs/2207.14529) 中跨 10 个公开数据集开展了 **4,905 组**分类、回归与聚类实验。
 
-他们重点在 4 个分类数据集上测试 7 类算法（逻辑回归、1/5/10 规模 MLP、决策树、GB、SVM、KNN、TabNet）与 6 种污染机制，覆盖“仅污染训练集 / 仅污染测试集 / 同时污染” 3 种场景（每组重复 5 次），量化了数据污染的破坏力：
+他们重点在 4 个分类数据集（Credit、Contraceptive、Telco、COVID）上测试 7 类算法（逻辑回归、MLP-1/5/10、决策树、GB、SVM、KNN、TabNet）与 6 种污染机制（另含取值不一致），覆盖“仅污染训练集 / 仅污染测试集 / 同时污染” 3 种场景（每组重复 5 次），其中 5 类代表性污染的实证表现如下：
 
 | 污染维度 | 核心实证表现 | 敏感算法 / 关键转折点 |
 | --- | --- | --- |
@@ -283,7 +283,9 @@ RLHF 的效果上限极大取决于偏好数据质量。相比从零撰写高质
 
 而经 RLHF 微调的 InstructGPT 显著偏向自由派、高收入、高学历及无宗教信仰（或非佛教、穆斯林、印度教）群体——这与 InstructGPT 附录披露的标注员画像（**菲律宾 22%、孟加拉国 22%、美国 17%**，以年轻大学学历群体为主）高度吻合。
 
-更棘手的是，前沿研究揭示了两类**隐蔽对齐风险**——哪怕数据表面完全干净或仅限极窄领域，依然可能触发意外的全局行为迁移：
+**隐蔽对齐风险：潜意识学习与突现性错位**
+
+前沿研究揭示了两类隐蔽对齐风险——哪怕数据表面完全干净或仅限极窄领域，依然可能触发意外的全局行为迁移：
 
 | 风险类型 | 触发数据特征 | 实证现象 | 对齐启示 |
 | --- | --- | --- | --- |
@@ -677,7 +679,7 @@ $$
 - [Subliminal Learning: Language models transmit behavioral traits via hidden signals in data](https://arxiv.org/abs/2507.14805)
 - [Emergent Misalignment: Narrow finetuning can produce broadly misaligned LLMs](https://arxiv.org/abs/2502.17424)
 - [Zephyr: Direct Distillation of LM Alignment](https://arxiv.org/abs/2310.16944)
-- [UltraFeedback: Boosting Language Models with High-quality Feedback](https://arxiv.org/abs/2310.01377)
+- [UltraFeedback: Boosting Language Models with Scaled AI Feedback](https://arxiv.org/abs/2310.01377)
 - [Proximal Policy Optimization Algorithms（PPO）](https://arxiv.org/abs/1707.06347)
 - [Trust Region Policy Optimization（TRPO）](https://arxiv.org/abs/1502.05477)
 - [High-Dimensional Continuous Control Using Generalized Advantage Estimation（GAE）](https://arxiv.org/abs/1506.02438)
