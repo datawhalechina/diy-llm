@@ -49,7 +49,7 @@ Allen AI 在 [OLMo-2-32B 技术博客](https://allenai.org/blog/olmo2-32B) 中�
   <p><em>图 4. 不同模型在 HELM 网站上的推理耗时视图（Observed inference time，单位：秒）</em></p>
 </div>
 
-国内代表体系包括上海人工智能实验室 2023 年 8 月推出的 OpenCompass（图 5），以及源于 2019 年 10 月 CLUE 社区的独立测评机构 [SuperCLUE](https://superclueai.com/homepage)（图 6）。
+国内代表体系包括上海人工智能实验室 2023 年 7 月推出的 OpenCompass（图 5），以及源于 2019 年 10 月 CLUE 社区的独立测评机构 [SuperCLUE](https://superclueai.com/homepage)（图 6）。
 
 <div align="center">
   <img src="./images/12-5-上海人工智能实验室opencompass.png" alt="不同模型在司南 OpenCompass 网站上的性能排行榜" width="800">
@@ -636,7 +636,7 @@ Anthropic 的 [Clio](https://arxiv.org/abs/2412.13678) 先由语言模型剥离�
 1. 什么是 Perplexity（困惑度）？
 2. 为什么要用测试集？
 3. 为什么困惑度仍重要？
-4. 但大模型安全究竟是什么？
+4. 大模型安全究竟是什么？闭源 API 模型与开源基础模型的安全评估重点有何不同？
 
 ## 参考资料
 
