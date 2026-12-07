@@ -822,7 +822,7 @@ $$
 
 <div align="center">
   <img src="./images/11-9-bank与相似度关系.png" alt="band与相似度关系" width="800">
-  <p><em>图 9. band 与相似度关系（固定签名总长度 n = b × r = 100 时不同 b 值对应的碰撞概率 S 曲线）</em></p>
+  <p><em>图 9. band 与相似度关系（固定签名总长度 n = b × r = 100 时不同 b 值对应的碰撞概率 S 曲线；注：原示意图中最右侧标为 b = 5 的青绿曲线实际对应 n = 100 下的 b = 10、r = 10，其 P = 0.5 拐点约在 s ≈ 0.76；真实的 b = 5、r = 20 曲线拐点位于 s ≈ 0.90）</em></p>
 </div>
 
 调节 S 曲线拐点（近似阈值 $t \approx (1/b)^{1/r}$）即可控噪：固定 $b$ **增大 $r$** 提高单 band 门槛，阈值右移（更严格）；固定 $r$ 或总长 $n=b\times r$ 时**增大 $b$** 增加碰撞机会，阈值左移（召回更宽，如图 9）。三步分工如下：
@@ -837,11 +837,15 @@ $$
 
 ```python
 def minhash_signature(S: Set[str], n_hash: int):
-    """使用 n_hash 个随机种子为 shingle 集合生成定长 MinHash 签名。"""
+    """使用 n_hash 个随机种子为 shingle 集合生成定长 MinHash 签名（空集合返回空列表）。"""
+    if not S:
+        return []
     return [min(mmh3.hash(x, seed) for x in S) for seed in range(n_hash)]
 
 def lsh_candidate(sigA, sigB, b: int, r: int) -> bool:
     """将签名切分为 b 个 band（每组 r 行），任一 band 完全一致即成为候选相似对。"""
+    if len(sigA) < b * r or len(sigB) < b * r:
+        return False
     for i in range(b):
         start = i * r
         if sigA[start:start + r] == sigB[start:start + r]:
@@ -880,8 +884,10 @@ print("真实Jaccard相似度:", jaccard(A, B))
 # MinHash
 def minhash_signature(S: Set[str], n_hash: int):
     """
-    为集合生成MinHash签名
+    为集合生成MinHash签名（空集合返回空列表）
     """
+    if not S:
+        return []
     sig = []
     for seed in range(n_hash):
         sig.append(min(mmh3.hash(x, seed) for x in S))
@@ -899,6 +905,8 @@ def lsh_candidate(sigA, sigB, b, r) -> bool:
     """
     判断两个签名是否在LSH中成为候选对
     """
+    if len(sigA) < b * r or len(sigB) < b * r:
+        return False
     for i in range(b):
         start = i * r
         end = start + r
