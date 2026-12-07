@@ -83,7 +83,8 @@ $$S_t=(I - \beta_t k_t k_{t}^{\top})\mathrm{Diag}(\alpha_{t})S_{t-1}+\beta_t k_t
   <p><em>图 4. KDA的公式原理可视化</em></p>
 </div>
 
-在 GDN 中，每个注意力头内的所有通道共享同一个随输入动态计算的标量遗忘门 $\alpha_t$；KDA 将其扩展为逐通道向量门控 $\mathrm{Diag}(\alpha_t)$（同时配合随输入变化的更新门 $\beta_t$），使各维度按输入自适应控制历史遗忘与保留速率，类似 RoPE 以不同维度的旋转频率刻画多时间尺度位置关系。
+- **GDN 的局限**：同一注意力头内的所有通道共享同一个随输入动态计算的标量遗忘门 $\alpha_t$，粒度偏粗。
+- **KDA 的改进**：将其扩展为逐通道向量门控 $\mathrm{Diag}(\alpha_t)$（同时配合随输入变化的更新门 $\beta_t$），使各维度按输入自适应控制历史遗忘与保留速率，类似 RoPE 以不同维度的旋转频率刻画多时间尺度位置关系。
 
 在 Kimi Linear 架构中，实验表明**线性注意力与标准 Softmax Attention 约 3:1 的混合比例**在性能与效率间平衡最佳，但最优配比受模型规模、结构、训练策略与硬件影响，仍需按场景实测确定。
 
@@ -91,7 +92,9 @@ $$S_t=(I - \beta_t k_t k_{t}^{\top})\mathrm{Diag}(\alpha_{t})S_{t-1}+\beta_t k_t
 
 ### 2.2 DeepSeek Sparse Attention
 
-与 Hybrid Attention 替换部分注意力层不同，DeepSeek 在标准 Attention 前引入轻量级索引器，为每个 Query 预测少量最相关 Key Token 并仅对其执行完整 Attention，从而将**主模型核心注意力**复杂度从 $O(n^2)$ 降至 $O(n \cdot k)$（$k \ll n$）；虽然索引器本身仍为 $O(n^2)$，但计算常数远低于原稠密注意力，长上下文整体开销显著下降。
+与 Hybrid Attention 替换部分注意力层不同，DeepSeek 在标准 Attention 前引入了轻量级索引器：它为每个 Query 预测少量最相关的 Key Token，主模型仅对这些候选执行完整 Attention。
+
+由此，**主模型核心注意力**复杂度从 $O(n^2)$ 降至 $O(n \cdot k)$（$k \ll n$）。虽然索引器本身仍为 $O(n^2)$，但计算常数远低于原稠密注意力，长上下文整体开销显著下降。
 
 <div align="center">
   <img src="./images/5-5-DeepSeek稀疏注意力.png" alt="DSA" width="800">
@@ -118,21 +121,40 @@ $$
 
 在训练策略上，DeepSeek-V3.2 中的 DSA 从已完成 128K 上下文扩展的 DeepSeek-V3.1-Terminus 基础检查点出发，采用两阶段继续预训练（均在 128K 序列长度下进行）：
 
-① **第一阶段（Dense Warm-up，稠密预热）**：保持主模型稠密注意力并冻结除索引器外的全部参数，仅训练轻量级索引器（约 1,000 步、2.1B tokens）。以主模型标准 Attention 各头注意力分数求和并经 L1 归一化得到的目标分布 $p_{t,:}$ 作为教师信号，通过 **KL 散度**损失对齐**轻量级索引器的得分分布** $\mathrm{Softmax}(I_{t,:})$（$I_{t,:}$ 为索引器输出的原始相关性分数）：
+**① 第一阶段：Dense Warm-up（稠密预热）**
+
+保持主模型稠密注意力并冻结除索引器外的全部参数，仅训练轻量级索引器（约 **1,000 步、2.1B tokens**）。
+
+以主模型标准 Attention 各头分数求和并经 L1 归一化的目标分布 $p_{t,:}$ 作为教师信号，用 **KL 散度**对齐索引器得分分布 $\mathrm{Softmax}(I_{t,:})$（$I_{t,:}$ 为原始相关性分数）：
 
 $$
 \mathcal{L}^{I} = \sum_t D_{\mathrm{KL}}\!\left(p_{t,:} \,\Big\|\, \mathrm{Softmax}(I_{t,:})\right)
 $$
 
-② **第二阶段（Sparse Training，稀疏训练）**：索引器初步对齐后，启用细粒度 Top-k 选择（每 Query 选 $k = 2048$ 个 Key，构成选中集合 $\mathcal{S}_t$），解除主模型参数冻结继续训练（约 15,000 步、943.7B tokens）。此阶段将索引器输入从计算图中断开（`detach`），使**索引器与主模型分别优化**：索引器仅由 $\mathcal{S}_t$ 上的 KL 散度损失更新，主模型仅由语言建模损失更新，索引器梯度不回传至主模型。
+**② 第二阶段：Sparse Training（稀疏训练）**
 
-分阶段预热并解耦优化可避免随机初始化的索引器在早期误筛候选 token、破坏主模型注意力分布，从而显著降低训练难度并提升稳定性。
+索引器初步对齐后，启用细粒度 Top-$k$ 选择（每 Query 选 **$k = 2048$** 个 Key，构成选中集合 $\mathcal{S}_t$），解除主模型参数冻结继续训练（约 **15,000 步、943.7B tokens**）。
+
+此阶段将索引器输入从计算图中断开（`detach`），使**索引器与主模型解耦优化**：索引器仅由 $\mathcal{S}_t$ 上的 KL 散度损失更新，主模型仅由语言建模损失更新，索引器梯度不回传至主模型。
+
+> **核心结论**：分阶段预热并解耦优化可避免随机初始化的索引器在早期误筛候选 token、破坏主模型注意力分布，从而显著降低训练难度并提升稳定性。
+
+**注意力改进方案横向对比**
+
+| 机制 | 核心注意力复杂度 | 推理 KV / 状态显存 | 核心权衡与代表模型 |
+| :--- | :--- | :--- | :--- |
+| **标准 Attention** | **$O(n^2 d)$** | 随 $n$ **线性增长**（KV Cache） | 全局精确交互、训练并行度高；长序列算力与显存开销大 |
+| **线性注意力 / SSM** | **$O(n d^2)$**（多头 $O(n d d_h)$） | **常数级**（固定状态矩阵） | 长程高效、显存恒定；精确回忆与检索偏弱（Mamba、GDN、KDA） |
+| **Hybrid Attention** | 线性与局部 $O(n^2 d)$ 混配 | **大幅缩减**（仅部分层存 KV） | 如 **3:1** 混配兼顾效率与精度；最优配比需实测（Nemotron 3、Kimi Linear） |
+| **DSA 稀疏注意力** | 主注意力 **$O(n \cdot k)$**（$k \ll n$） | 按 Top-$k$ 稀疏读取标准 KV | 轻量索引器筛选 Top-$k$（**$k=2048$**）；需两阶段预热与解耦训练（DeepSeek-V3.2） |
 
 除 Attention 外，承担主要特征变换与知识存储、且占据大部分参数量的 FFN 则是 Transformer 另一大优化焦点——将稠密 FFN 稀疏化，便引出了下文剖析的 MoE 架构。
 
 ## 3 MoE原理分析
 
-MoE（混合专家模型）将 Transformer 中单一的稠密 FFN 替换为多个并行专家网络（Experts），并由路由器为每个 token 仅激活少量专家（如 Top-1 或 Top-2）。由此，模型在单次前向仅消耗小部分激活参数开销的前提下，拥有庞大的总参数容量——正如读者（token）在图书管理员（路由器）指引下直奔特定书架（稀疏激活），既能调用整座图书馆的知识储备，又无需翻遍全部书架。
+MoE（混合专家模型）将 Transformer 中单一的稠密 FFN 替换为多个并行专家网络（Experts），并由路由器为每个 token 仅激活少量专家（如 Top-1 或 Top-2）。
+
+由此，模型在单次前向仅消耗少量激活参数的前提下，仍拥有庞大的总参数容量——正如读者（token）在图书管理员（路由器）指引下直奔特定书架（稀疏激活），既能调用整座图书馆的知识储备，又无需翻遍全部书架。
 
 > **注意**：MoE 在参数规模较大、数据与算力充足时优势最显著；在小规模或资源受限场景下，表现可能不如同计算量的稠密（Dense）模型。
 
@@ -140,7 +162,9 @@ MoE（混合专家模型）将 Transformer 中单一的稠密 FFN 替换为多�
 
 ### 3.1 路由机制与负载均衡
 
-路由（门控）机制负责在每次前向中为输入挑选少量专家。主流方案为基于可学习门控得分的 **Top-K 路由**，衍生出 **TC（Token Choice）** 与 **EC（Expert Choice）** 两种执行策略，通常需配合负载均衡策略使用。*（早期也有尝试用强化学习优化离散路由，但因梯度方差大、训练不稳定与开销高，在大规模 MoE 中已较少采用。）*
+路由（门控）机制负责在每次前向中为输入挑选少量专家。主流方案为基于可学习门控得分的 **Top-K 路由**，衍生出 **TC（Token Choice）** 与 **EC（Expert Choice）** 两种策略，通常需配合负载均衡机制使用。
+
+*注：早期也有研究尝试用强化学习优化离散路由，但因梯度方差大、训练不稳定与开销高，在大规模 MoE 中已较少采用。*
 
 设共有 $N$ 个专家、输入为 $x$、门控函数为 $G(\cdot)$、第 $i$ 个专家输出为 $E_i(\cdot)$，TC 与 EC 的通用门控输出为：
 
@@ -164,9 +188,30 @@ $$
 
 TC 模式下，$W_g$ 相当于各专家的“特长档案”，token 据此挑选最匹配的 Top-$k$ 专家。
 
-**简易MoE的 $Top-k$ 词元选择模式实现步骤**
+**简易 MoE 的 Top-$k$ 词元选择（TC）核心实现**
 
-第一步：定义专家网络
+每个专家 `Expert` 是一个标准两层 FFN（`Linear(dim, dim*4) -> ReLU -> Linear(dim*4, dim)`）；TC 路由器的核心在于沿专家维度取 Top-$k$ 并对未选中 token 做前后双向掩码（避免线性层 `bias` 污染）：
+
+```python
+# TC_MoE.forward 核心路由与分派逻辑
+gate_scores = F.softmax(self.router(x), dim=-1)          # [B, E]
+topk_scores, topk_idx = gate_scores.topk(self.k, dim=-1) # [B, k]
+out = torch.zeros_like(x)
+
+for i in range(self.k):
+    expert_ids, expert_weight = topk_idx[:, i], topk_scores[:, i]
+    expert_output = torch.zeros_like(x)
+    for e_id, expert in enumerate(self.experts):
+        mask = (expert_ids == e_id).float().unsqueeze(1)
+        if mask.sum() == 0:
+            continue
+        # 输出再乘 mask，消除线性层 bias 对未选中 token 的污染
+        expert_output += expert(x * mask) * mask
+    out += expert_output * expert_weight.unsqueeze(1)
+```
+
+<details>
+<summary>展开查看完整可运行代码：Expert 与 TC_MoE（约 71 行）</summary>
 
 ```python
 class Expert(nn.Module):
@@ -183,11 +228,7 @@ class Expert(nn.Module):
 
     def forward(self, x):
         return self.ffn(x)  # 前向传播
-```
 
-第二步：定义TC MoE网络
-
-```python
 class TC_MoE(nn.Module):
     def __init__(self, dim, num_experts, k):
         super().__init__()
@@ -246,6 +287,8 @@ class TC_MoE(nn.Module):
         return out
 ```
 
+</details>
+
 **以上展示的是Top-K TC混合专家的关键板块，运行的代码在[Top-K TC](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Top-K%20TC.py)。**
 
 TC_MoE(dim=32, num_experts=10, k=2)，输入文本：
@@ -261,9 +304,31 @@ TC_MoE(dim=32, num_experts=10, k=2)，输入文本：
 
 EC 模式下，$W_g$ 充当“语义导航器”，各专家依据 $S^\top$ 主动挑选最契合自身能力范围的 Top-$k$ token。
 
-**简易MoE的 $Top-k$ 专家选择模式实现步骤**
+**简易 MoE 的 Top-$k$ 专家选择（EC）核心实现**
 
-第一步：定义专家网络
+复用前文的 `Expert` 模块；与 TC 不同，EC 将打分矩阵转置为 `[num_experts, B_total]`，由每个专家沿 token 维度取 Top-$k$，并通过可微 `scatter` 保留路由器梯度：
+
+```python
+# EC_MoE.forward 核心路由与可微 scatter 分派逻辑
+gate_scores = F.softmax(self.router(x), dim=-1)                      # [B_total, E]
+scores_T = gate_scores.transpose(0, 1)                               # [E, B_total]：转置为“专家视角”
+topk_scores, topk_idx = scores_T.topk(min(self.k, B_total), dim=-1)  # [E, k]
+
+# 用可微 scatter 构造分派权重 [B_total, E]，保留路由器反向传播梯度
+dispatch_weights = (
+    x.new_zeros((self.num_experts, B_total))
+    .scatter(1, topk_idx, topk_scores)
+    .transpose(0, 1)
+)
+out = torch.zeros_like(x)
+for e_id, expert in enumerate(self.experts):
+    mask = (dispatch_weights[:, e_id] > 0).float().unsqueeze(1)
+    if mask.sum() > 0:
+        out += expert(x * mask) * dispatch_weights[:, e_id].unsqueeze(1)
+```
+
+<details>
+<summary>展开查看完整可运行代码：Expert 与 EC_MoE（约 71 行）</summary>
 
 ```python
 class Expert(nn.Module):
@@ -276,11 +341,7 @@ class Expert(nn.Module):
         )
     def forward(self, x):
         return self.ffn(x)
-```
 
-第二步：定义EC MoE网络
-
-```python
 class EC_MoE(nn.Module):
     def __init__(self, dim, num_experts, k):
         super().__init__()
@@ -343,6 +404,8 @@ class EC_MoE(nn.Module):
         return out
 ```
 
+</details>
+
 **以上展示的是Top-K EC混合专家的关键板块，运行的代码在[Top-K EC](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter5/Top-K%20EC.py)。**
 
 EC_MoE(dim=32, num_experts=10, k=2)，输入文本：
@@ -356,16 +419,18 @@ EC_MoE(dim=32, num_experts=10, k=2)，输入文本：
 - **TC（“学生找导师”）**：每个 token 均被分配专家，语义完整性高；但易引发**负载不均衡**，热门专家过载、冷门专家长期闲置，导致模型“偏科”。
 - **EC（“导师挑学生”）**：每个专家处理固定配额的 token，天然**负载均衡**；但部分 token 可能完全未被选中（被丢弃），带来语义缺失与推理失真风险。
 
-简言之，TC 与 EC 代表了稀疏路由在**语义完整性 vs 负载均衡**间的典型权衡；研究社区围绕这一权衡发展出多种改进策略：
+> **核心结论**：TC 与 EC 代表了稀疏路由在**语义完整性 vs 负载均衡**间的根本权衡——TC 保语义但易负载倾斜，EC 保均衡但会丢 token。
 
-| 策略名 | 核心思路 | 说明 |
-| ------ | -------- | ----------- |
-| [辅助负载均衡](https://yangyutu.github.io/llm_book.github.io/docs/chapter_LLM_arch/LLM_moe_sparse_architectures.html) | 在训练 loss中加入一个正则项，鼓励专家之间接收的token量、路由概率趋于均匀分布，避免少数专家处理掉绝大多数token | 这是最早也是最经典的方法，在`Switch Transformer`以及后续很多MoE实现中被采用。 |
-| [容量控制 + expert capacity + overflow机制](https://mljourney.com/mixture-of-experts-moe-routing-algorithms-for-sparse-llms) | 给每个专家设定一个容量上限，超过后不再接token、转为fallback路径(或dropout、备用expert)；避免单个专家过载，也避免忽略“冷门” expert | 多MoE系统建议通过capacity factor+expert capacity控制单专家负载以及治理overflow情况。 |
-| [动态、无辅助损失的负载均衡](https://www.emergentmind.com/papers/2408.15664) | 避免引入额外训练梯度，通过对每个专家加 bias（基于过去负载统计）动态调整路由分数，从而平衡专家负载，无需aux‑loss也可稳定路由分布 | 最近研究Loss‑Free Balancing for MoE提出该方式，显示比传统aux‑loss更稳定，不破坏原模型优化目标。|
-| [改善路由器、相似度保持路由](https://arxiv.org/abs/2506.14038) | 设计路由器，使相似语义的token → 相似分配专家、在专家间分布均匀；减少重复路由和专家负载偏移 | 提升收敛速度和负载均衡效果。|
-| [改进专家结构、路由机制](https://arxiv.org/abs/2511.10971) | 通过改变专家参数化例如用正交基、basis或用更稳定、可解释的路由评分而非简单linear logits，提升路由稳定性以及专家利用率 | 最新工作不仅减轻传统路由不稳定和专家闲置，还自然实现更均匀专家负载。 |
-| [混合共享 + 路由专家池](https://arxiv.org/pdf/2401.06066) | 将部分专家设为共享专家 ，所有token都激活其余为路由专家，共享专家保证即使路由阶段极不均衡也能覆盖所有token，减少token dropout与语义丢失 | 工程实践中如DeepSeekMoE使用该办法以折中保持语义覆盖+专家特长训练。|
+研究社区围绕这一权衡发展出多种负载均衡与路由改进策略：
+
+| 策略 | 核心机制 | 特点与代表实践 |
+| :--- | :--- | :--- |
+| **[辅助负载均衡](https://yangyutu.github.io/llm_book.github.io/docs/chapter_LLM_arch/LLM_moe_sparse_architectures.html)** | 在总损失中加入正则项，约束各专家的 token 占比与路由概率趋于均匀 | **最经典方案**（Switch Transformer 等）；权重过大易干扰主任务 |
+| **[容量控制 + Overflow](https://mljourney.com/mixture-of-experts-moe-routing-algorithms-for-sparse-llms)** | 通过 `capacity_factor` 设单专家上限，超额 token 走残差直通或备用路径 | 稳定单步计算延迟，防单点过载；容量过紧会引发 token 丢弃 |
+| **[无辅助损失动态偏置](https://www.emergentmind.com/papers/2408.15664)** | 按历史负载动态调整各专家的路由偏置项，**不引入额外辅助梯度** | 路由更稳定、**不破坏主任务优化目标**（DeepSeek-V3 采用） |
+| **[相似度保持路由](https://arxiv.org/abs/2506.14038)** | 约束语义相近的 token 路由至相近专家，同时保持全局均匀分布 | 减少重复路由与负载偏移，加速收敛 |
+| **[正交/稳定路由参数化](https://arxiv.org/abs/2511.10971)** | 用正交基等更稳定的评分方式替代简单线性 logits | 缓解路由震荡与“死亡专家”，自然提升利用率 |
+| **[共享 + 路由专家池](https://arxiv.org/pdf/2401.06066)** | 固定部分始终激活的**共享专家**处理通用知识，其余专家按路由专精 | 兜底语义覆盖、减少冗余（DeepSeekMoE 核心设计） |
 
 除可学习路由外，还有无需训练的**哈希（Hash）路由**：通过固定哈希函数将 token 映射到专家，天然负载均衡、开销极低；虽在精细语义分工上不及可学习路由，但在不少基准与工程场景下仍具竞争力。
 
@@ -374,17 +439,43 @@ EC_MoE(dim=32, num_experts=10, k=2)，输入文本：
   <p><em>图 8. 哈希路由</em></p>
 </div>
 
-无学习式哈希路由的代表工作包括 [Hash Layers（Roller et al., 2021）](https://arxiv.org/abs/2106.04426)。若需保留局部相似性，可借助经典 $p$-stable 局部敏感哈希（LSH）构建**固定、免训练**的复合哈希组 $H(x) = (h_1(x), \dots, h_D(x))$：第 $i$ 个函数将 token 嵌入 $x \in \mathbb{R}^d$ 沿随机向量 $a_i \in \mathbb{R}^d$ 投影并加随机偏置 $b_i \in [0, \epsilon)$，再按桶宽度 $\epsilon$（量化步长，桶越宽则同桶聚集越多向量）映射为整数桶索引：
+无学习式哈希路由的代表工作包括 [Hash Layers（Roller et al., 2021）](https://arxiv.org/abs/2106.04426)。若希望在免训练的同时保留局部相似性，可借助经典 $p$-stable 局部敏感哈希（LSH）构建固定的复合哈希组 $H(x) = (h_1(x), \dots, h_D(x))$。
+
+其中第 $i$ 个函数将 token 嵌入 $x \in \mathbb{R}^d$ 沿随机向量 $a_i \in \mathbb{R}^d$ 投影并加上随机偏置 $b_i \in [0, \epsilon)$，再按桶宽度 $\epsilon$（量化步长，桶越宽则同桶聚集越多向量）映射为整数桶索引：
 
 $$
 h_i(x) = \left\lfloor \frac{a_i^\top x + b_i}{\epsilon} \right\rfloor, \quad i = 1, \dots, D
 $$
 
-其中 $D$ 为随机投影方向数量。该方法不经梯度更新哈希参数，但路由结果随训练演化的 $x$ 动态变化，以概率方式兼顾负载均衡与弱语义局部性（相似 token 更易落入同桶）。*（注：NeurIPS 2024 的 [LSH-MoE](https://proceedings.neurips.cc/paper_files/paper/2024/file/61674667d642ae52f6bb281bea90ee29-Paper-Conference.pdf) 则是另一思路——保留可学习路由器，并利用交叉多面体 LSH 对 token 聚类压缩以降低 All-to-All 通信开销。）*
+其中 $D$ 为随机投影方向数量。该方法不经梯度更新哈希参数，但路由结果随训练演化的 $x$ 动态变化，以概率方式兼顾负载均衡与弱语义局部性（相似 token 更易落入同桶）。
 
-> **说明**：上式为**随机投影 + 标量量化** LSH，下文示例代码则采用**随机超平面符号哈希**（取投影正负号编码为比特串），二者同属 LSH 家族但实现不同，请勿将公式参数与代码逐行对应。
+> **区分提示**：
+> - 上式为**随机投影 + 标量量化** LSH，下文示例代码则采用**随机超平面符号哈希**（取投影正负号编码为比特串），二者同属 LSH 家族但实现不同，请勿将公式参数与代码逐行对应。
+> - NeurIPS 2024 的 [LSH-MoE](https://proceedings.neurips.cc/paper_files/paper/2024/file/61674667d642ae52f6bb281bea90ee29-Paper-Conference.pdf) 则是另一思路：保留可学习路由器，并利用交叉多面体 LSH 对 token 聚类压缩以降低 All-to-All 通信开销。
 
-**基于LSH路由机制的简易MoE实现**：
+**基于 LSH 路由机制的简易 MoE 实现**
+
+核心路由器 `LSHRouter` 将固定随机超平面注册为 `buffer`（免梯度更新），通过符号位编码为整数哈希桶再对专家数取模：
+
+```python
+class LSHRouter(nn.Module):
+    def __init__(self, d_model, num_experts, n_hashes=8):
+        super().__init__()
+        self.num_experts = num_experts
+        self.n_hashes = n_hashes
+        # 固定随机超平面（buffer 不参与梯度更新）
+        self.register_buffer("random_vectors", torch.randn(n_hashes, d_model))
+
+    def forward(self, x):
+        projections = x @ self.random_vectors.T
+        signs = (projections > 0).long()
+        hashes = signs @ (1 << torch.arange(self.n_hashes, device=x.device))
+        expert_ids = hashes % self.num_experts
+        return hashes, expert_ids
+```
+
+<details>
+<summary>展开查看完整可运行代码：LSH-MoE 端到端脚本（约 107 行）</summary>
 
 ```python
 import torch
@@ -494,8 +585,9 @@ if __name__ == "__main__":
     outputs = moe_text(token_lists)
     for i, out in enumerate(outputs):
         print(f"Sentence {i} 输出shape: {out.shape}")
-
 ```
+
+</details>
 
 输入
 > dim, num_experts = 16, 5
@@ -505,12 +597,13 @@ if __name__ == "__main__":
 
 *输出结果会随着 embedding 层动态变化。*
 
-**MoE路由机制对比**
+**MoE 主流路由机制对比**
 
-| 路由方式 | 核心思路 | 是否可学习 | 优点 | 缺点 | 典型用途 |
-|---------|----------|------------|-------|--------|-----------|
-| **Top-K路由**（TC、EC） | 门控网络为token–expert计算得分，选择Top-K专家参与计算 | 是 | 语义灵活、可适应数据分布；可结合负载均衡loss、noisy gating等技巧；效果好 | 需要训练；在大规模时有负载倾斜风险；通信开销较高 | DeepSeek-MoE、GPT-MoE、Qwen、Switch Transformer等 |
-| **哈希路由** | 通过固定哈希函数将输入映射到专家如LSH、随机哈希... | 否 | 天然负载均衡；无需训练路由器；极度高效；通信成本低 | 语义表达能力弱；无法根据任务动态分配专家 | 大规模推理、轻量级MoE、部分稀疏训练实验 |
+| 路由机制 | 分配方式与可学习性 | 核心优势 | 主要短板与典型场景 |
+| :--- | :--- | :--- | :--- |
+| **Token-Choice（TC）** | Token 选 Top-$k$ 专家（**可学习**） | **语义覆盖完整**、默认不丢 token，适配自回归生成 | 易**负载倾斜**，需配合辅助损失/偏置；主流 LLM（Switch、DeepSeekMoE、Mixtral、Qwen 等） |
+| **Expert-Choice（EC）** | 专家选 Top-$C$ token（**可学习**） | **天然负载均衡**、计算填充率高 | 部分 token 可能**不被任何专家选中**，自回归推理受限；Encoder 等场景较友好 |
+| **Hash / LSH 路由** | 固定哈希映射（**免训练**） | **零路由训练开销**、天然均衡、通信成本低 | 语义分工能力弱；轻量 MoE 或浅层替代（如 **DeepSeek-V4 前 3 层**） |
 
 尽管 MoE 在 2021 年后（如 Switch Transformer、GLaM 直至 DeepSeek-R1）在大语言模型中广泛应用，但**训练稳定性与优化效率**仍是核心挑战：
 
@@ -547,7 +640,9 @@ if __name__ == "__main__":
   <p><em>图 9. Switch Transformer</em></p>
 </div>
 
-Switch Transformer 沿用 **Self-Attention → FFN/MoE** 的子层顺序：Self-Attention 先建立全局上下文依赖并生成情境化表示，随后的 MoE 路由器才能据此将 token 精准分配至匹配专家；若颠倒顺序，先用非线性专家变换缺乏上下文的原始表示，反而会破坏几何关系、削弱后续注意力的依赖建模。
+Switch Transformer 沿用 **Self-Attention → FFN/MoE** 的子层顺序：Self-Attention 先建立全局上下文依赖并生成情境化表示，随后的 MoE 路由器才能据此将 token 精准分配至匹配专家。
+
+若颠倒顺序，先用非线性专家变换缺乏上下文的原始表示，反而会破坏向量空间的几何关系，削弱后续注意力的依赖建模。
 
 > **小结**：DeepSpeed-MoE 侧重专家分布、蒸馏与通信效率，Switch Transformer 侧重路由简化与数值稳定性，共同奠定了现代 MoE“**分级精度与通信优化** + **动态约束与稳训设计**”的两条工程主线。
 
@@ -562,11 +657,23 @@ Switch Transformer 沿用 **Self-Attention → FFN/MoE** 的子层顺序：Self-
   <p><em>图 10. 混合专家 vs 稠密模型</em></p>
 </div>
 
+**Dense 模型 vs MoE 模型核心对比**
+
+| 对比维度 | 稠密模型（Dense） | 混合专家模型（MoE） |
+| :--- | :--- | :--- |
+| **参数与计算** | 总参数 = 激活参数，扩容即线性增算力 | **总参数与激活参数解耦**，近恒定 FLOPs 扩容量 |
+| **显存占用** | 仅驻留当前规模权重，显存效率高 | 需驻留**全部专家权重**，静态显存开销大 |
+| **训练稳定性** | 优化路径平滑，调参相对简单 | 易受**负载倾斜、路由非平稳**与通信开销制约 |
+| **分布式扩展** | 以 TP / PP / DP 为主 | 天然适配**专家并行（EP）**，适合多机多卡超大规模扩展 |
+| **适用场景** | 小规模、显存或数据受限场景 | **大规模预训练**、高吞吐推理与大容量需求场景 |
+
 在图示实验设置下，MoE 往往较同计算量稠密模型收敛更快、效果更优（具体结论依赖数据规模、训练配方与评测任务）。构建 MoE 主要有两条路径：**稠密→稀疏升级（Upcycling）**（复用已有稠密权重）与**从零训练**，二者优劣在不同设置下差异显著：
 
-- **OLMoE（TC 路由，Decoder）**：从零训练约 500–600B tokens（约原稠密模型 25% 的预算）即追平并超越 upcycled 模型；原因在于旧稠密权重对专家专业化形成阻力（“遗忘与重学困难”），且随机初始化的路由器往往在学习率衰减后才趋于稳定（“学得太晚”）。
-- **Komatsuzaki 等人（EC 路由，Encoder-Decoder 范式）**：从零训练需原稠密模型约 120% 的预算才能赶上 upcycled 模型。25% 与 120% 的分歧主要源于路由策略（TC vs EC 的专家分化速度差异）与模型范式（Decoder vs Encoder 的训练目标与信息流不同）。
-- **工程实践**：在有限算力下 Upcycling 仍具实用价值，例如 Qwen1.5-MoE 通过改造既有稠密模型，以更少激活参数匹配了更大稠密模型的性能。
+- **OLMoE（TC 路由，Decoder）**：从零训练约 **500–600B tokens**（约原稠密模型 **25%** 预算）即追平并超越 upcycled 模型；原因在于旧稠密权重对专家专业化形成阻力（“遗忘与重学困难”），且随机初始化的路由器往往在学习率衰减后才趋于稳定（“学得太晚”）。
+- **Komatsuzaki 等人（EC 路由，Encoder-Decoder 范式）**：从零训练需原稠密模型约 **120%** 预算才能赶上 upcycled 模型。25% 与 120% 的分歧主要源于路由策略（TC vs EC 的专家分化速度差异）与模型范式（Decoder vs Encoder 的训练目标与信息流不同）。
+- **工程实践**：在有限算力下 Upcycling 仍具实用价值，例如 **Qwen1.5-MoE** 通过改造既有稠密模型，以更少激活参数匹配了更大稠密模型的性能。
+
+> **核心结论**：预算充足时**从零训练**更利于专家彻底分化；算力受限且已有强稠密基座时，**Upcycling** 是高性价比的实用路线。
 
 ## 4 MoE的应用
 
@@ -582,6 +689,24 @@ MoE 本质上是通用的“条件计算框架”，并不局限于 Transformer�
 
 **第一步：构建字节级分词器**
 
+词表大小 `259 = 256 + 3`：0–255 对应全部单字节值（无损编码任意 UTF-8 文本），256–258 分别作为 `<bos>`、`<eos>` 与 `<pad>` 控制符。下面展示核心编码逻辑（完整版含批处理对齐 `batch_encode`）：
+
+```python
+class ByteTokenizer:
+    def __init__(self):
+        self.vocab_size = 259          # 0–255 单字节 + 3 个控制符
+        self.bos, self.eos, self.pad = 256, 257, 258
+
+    def encode(self, text, add_bos=True, add_eos=True):
+        ids = list(text.encode('utf-8', errors='surrogatepass'))
+        if add_bos: ids = [self.bos] + ids
+        if add_eos: ids = ids + [self.eos]
+        return ids
+```
+
+<details>
+<summary>展开查看完整可运行代码：ByteTokenizer（约 36 行）</summary>
+
 ```python
 class ByteTokenizer:
     def __init__(self):
@@ -590,43 +715,65 @@ class ByteTokenizer:
         self.eos = 257 # 序列结束，告诉LLM一个文本片段到这里结束。
         self.pad = 258 # 填充，在模型训练或推理时，通常需要将多条长短不一的文本组成一个批次。
         # <pad>会被添加到较短序列的末尾使批次中所有序列长度一致，便于高效的矩阵运算。
+
+    def encode(self, text, add_bos=True, add_eos=True):
+        # 把输入文本信息进行utf-8字符集编码，得到字节序列b
+        # 每个字节值0-255对应一个Token ID
+        b = text.encode('utf-8', errors='surrogatepass')
+        ids = list(b)   # 将UTF-8字节序列转换为Token ID列表
+        if add_bos:
+            # 标记文本开头，添加<bos> Token ID
+            ids = [self.bos] + ids 
+        if add_eos:
+            # 标记文本结束，添加<eos> Token ID
+            ids = ids + [self.eos] 
+        return ids # 返回最终处理完成的Token ID序列
+
+    def batch_encode(self, texts, pad_to=None):
+        # pad_to 用于规定批处理中每条 Token ID 序列的目标长度（强制对齐）
+        encs = [self.encode(t) for t in texts] 
+        # 如果未指定pad_to，则使用当前批次中最长序列的长度；否则使用 pad_to 规定的长度
+        maxlen = max(len(x) for x in encs) if pad_to is None else pad_to
+        pad = self.pad
+
+        # 将所有序列填充到maxlen长度，填充方式是在每条序列末尾添加[pad]，强制对齐形成规则的张量
+        arr = [x + [pad] * (maxlen - len(x)) for x in encs] 
+        
+        # 记录原始序列的真实长度，这条信息将用于Attention，避免模型关注到[pad] Token
+        lengths = torch.LongTensor([len(x) for x in encs])  
+
+        # 经过填充对齐Token ID张量输入给模型，原始序列的真实长度张量用于Attention
+        return torch.LongTensor(arr), lengths
 ```
 
-词表大小 `259 = 256 + 3`：0–255 对应全部单字节值（可无损编码任意 UTF-8 文本），256–258 分别用作 `<bos>`、`<eos>` 与 `<pad>` 控制符。
+</details>
 
-```python
-def encode(self, text, add_bos=True, add_eos=True):
-    # 把输入文本信息进行utf-8字符集编码，得到字节序列b
-    # 每个字节值0-255对应一个Token ID
-    b = text.encode('utf-8', errors='surrogatepass')
-    ids = list(b)   # 将UTF-8字节序列转换为Token ID列表
-    if add_bos:
-        # 标记文本开头，添加<bos> Token ID
-        ids = [self.bos] + ids 
-    if add_eos:
-        # 标记文本结束，添加<eos> Token ID
-        ids = ids + [self.eos] 
-    return ids # 返回最终处理完成的Token ID序列
-def batch_encode(self, texts, pad_to=None):
-    # pad_to 用于规定批处理中每条 Token ID 序列的目标长度（强制对齐）
-    encs = [self.encode(t) for t in texts] 
-    # 如果未指定pad_to，则使用当前批次中最长序列的长度；否则使用 pad_to 规定的长度
-    maxlen = max(len(x) for x in encs) if pad_to is None else pad_to
-    pad = self.pad
-
-    # 将所有序列填充到maxlen长度，填充方式是在每条序列末尾添加[pad]，强制对齐形成规则的张量
-    arr = [x + [pad] * (maxlen - len(x)) for x in encs] 
-    
-    # 记录原始序列的真实长度，这条信息将用于Attention，避免模型关注到[pad] Token
-    lengths = torch.LongTensor([len(x) for x in encs])  
-
-    # 经过填充对齐Token ID张量输入给模型，原始序列的真实长度张量用于Attention
-    return torch.LongTensor(arr), lengths
-```
-
-`batch_encode` 同时返回填充对齐后的张量与原始长度 `lengths`：前者满足 GPU 批处理对规则张量的并行要求，后者用于在自注意力与 MoE 路由中屏蔽 `<pad>`，避免无效填充干扰计算或占用专家容量。*（注：单个字符按 UTF-8 可编码为 1 个或多个字节。）*
+*注：单个字符按 UTF-8 可编码为 1 个或多个字节；`batch_encode` 返回对齐后的张量与 `lengths` 以配合后续掩码。*
 
 **第二步：构建自注意力层**
+
+多头自注意力在缩放点积得分上同时施加**下三角因果掩码**（防止泄露未来 token）与 **Padding 掩码**（屏蔽 `<pad>` 列）：
+
+```python
+# SimpleSelfAttention.forward 核心多头因果注意力与掩码逻辑
+q, k, v = self.qkv(x).chunk(3, dim=-1)
+q = q.view(B, T, self.nhead, self.d_k).transpose(1, 2)  # [B, nhead, T, d_k]
+k = k.view(B, T, self.nhead, self.d_k).transpose(1, 2)
+v = v.view(B, T, self.nhead, self.d_k).transpose(1, 2)
+
+scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.d_k)
+causal_mask = torch.tril(torch.ones(T, T, dtype=torch.bool, device=x.device))
+scores = scores.masked_fill(~causal_mask.unsqueeze(0).unsqueeze(0), -1e9)
+if mask is not None:
+    scores = scores.masked_fill(~mask.bool().unsqueeze(1).unsqueeze(2), -1e9)
+
+attn = F.softmax(scores, dim=-1)
+out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(B, T, D)
+return self.out(out)
+```
+
+<details>
+<summary>展开查看完整可运行代码：SimpleSelfAttention（约 45 行）</summary>
 
 ```python
 class SimpleSelfAttention(nn.Module):
@@ -676,9 +823,35 @@ class SimpleSelfAttention(nn.Module):
         return self.out(out)
 ```
 
+</details>
+
 **第三步：构建MoE层**
 
-核心超参包括隐藏维度 `d_model`、专家中间维度 `d_ff`、专家数 `n_experts`、每 token 激活数 `k` 与容量系数 `capacity_factor`；前向中将输入 `[B, T, D]` 展平为 $N = B \times T$ 个 token 处理。
+核心超参包括 `d_model`、`d_ff`、`n_experts`、`k` 与 `capacity_factor`。前向先过滤 `<pad>` 仅保留有效 token，再通过**噪声门控 + 容量截断**完成稀疏分派（下示 Top-1 核心路径，完整代码另含 Top-2 可微实现）：
+
+```python
+# MoELayer 核心机制：噪声门控 + 容量截断路由（Top-1 路径示意）
+logits = self.w_gating(x_active)
+if self.noisy_gating and self.training:
+    logits = logits + torch.randn_like(logits) * torch.sigmoid(self.w_noise(x_active))
+scores = F.softmax(logits, dim=-1)  # [N_active, E]
+
+# 单专家容量上限（Top-k 时总分配为 N_active * k，需按比例乘 k）
+capacity = max(1, math.ceil(self.capacity_factor * N_active * self.k / self.n_experts))
+
+top1 = torch.argmax(scores, dim=-1)
+combine_weights = torch.gather(scores, 1, top1.unsqueeze(1)).squeeze(1)
+for e in range(self.n_experts):
+    idx = torch.nonzero(top1 == e, as_tuple=False).squeeze(-1)
+    if idx.numel() == 0:
+        continue
+    idx = idx[:capacity]  # 超过容量则丢弃多余 token
+    y = self.experts[e](x_active[idx])
+    active_out = active_out.index_add(0, idx, y * combine_weights[idx].unsqueeze(1))
+```
+
+<details>
+<summary>展开查看完整可运行代码：MoELayer（含 Padding 过滤与 Top-1/Top-2，约 105 行）</summary>
 
 ```python
 class MoELayer(nn.Module):
@@ -788,6 +961,8 @@ class MoELayer(nn.Module):
         return out_flat.view(B, T, D)
 ```
 
+</details>
+
 上述 `MoELayer` 结合了两种负载均衡手段：
 
 1. **噪声门控**：训练时向路由 logits 添加标准差为 $\sigma = \text{Sigmoid}(W_{\text{noise}}x)$ 的正态随机噪声，轻微扰动 Top-$k$ 选择以增强专家多样性、分散负载。
@@ -796,6 +971,23 @@ class MoELayer(nn.Module):
 **第四步：构建完整的 Transformer 板块**
 
 每个 Block 采用 Pre-LN 结构串联自注意力与 FFN/MoE 两个子层（对应图 9），按 `use_moe` 灵活切换：
+
+```python
+# TransformerBlock.forward：Pre-LN 残差结构 + 按层切换 MoE / FFN
+def forward(self, x, mask=None):
+    # 子层 1：LayerNorm -> Self-Attention -> Dropout -> 残差连接
+    x = x + self.dropout(self.attn(self.ln1(x), mask=mask))
+
+    # 子层 2：按 use_moe 选择稀疏 MoE 或稠密 FFN
+    if self.use_moe:
+        x = x + self.dropout(self.moe(self.ln2(x), mask=mask))
+    else:
+        x = x + self.dropout(self.ffn(self.ln2(x)))
+    return x
+```
+
+<details>
+<summary>展开查看完整可运行代码：TransformerBlock（约 46 行）</summary>
 
 ```python
 class TransformerBlock(nn.Module):
@@ -846,7 +1038,33 @@ class TransformerBlock(nn.Module):
         return x
 ```
 
+</details>
+
 **第五步：简易LLM＋MOE模型**
+
+主模型通过 `use_moe_layer_index` 按层索引选择性嵌入 MoE，并在输出端与词嵌入共享权重：
+
+```python
+# MiniMoELLModel 核心装配与前向流程
+for i in range(n_layers):
+    self.layers.append(
+        TransformerBlock(
+            d_model=d_model, nhead=nhead, d_ff=d_ff,
+            use_moe=(i in use_moe_layer_index), moe_params=moe_params,
+        )
+    )
+self.lm_head.weight = self.tok_emb.weight  # Embedding 与输出头权重共享
+
+def forward(self, idx, mask=None):
+    pos = torch.arange(idx.size(1), device=idx.device).unsqueeze(0)
+    x = self.tok_emb(idx) + self.pos_emb(pos)
+    for blk in self.layers:
+        x = blk(x, mask=mask)
+    return self.lm_head(self.ln_f(x))  # Pre-LN 末端归一化后投影至词表
+```
+
+<details>
+<summary>展开查看完整可运行代码：MiniMoELLModel（约 55 行）</summary>
 
 ```python
 # mini LLM+MoE模型
@@ -906,6 +1124,8 @@ class MiniMoELLModel(nn.Module):
         return logits  # 返回Logits，用于损失计算或Softmax后的概率预测
 ```
 
+</details>
+
 *整体结构：`Token/Pos Embedding → Transformer Layers（含因果自注意力与 MoE/FFN） → LayerNorm → lm_head`；自回归注意力必须施加下三角因果掩码，防止预测下一 token 时泄露未来信息。*
 
 > **为何在 `lm_head` 前加最终 LayerNorm？**
@@ -935,9 +1155,19 @@ DeepSeekMoE 针对传统 MoE 的**知识混合**与**知识重复**问题，通�
   <p><em>图 12. DeepSeekMoE 细粒度专家分割与共享专家隔离消融实验（总参数与激活参数相同）</em></p>
 </div>
 
-在总参数量与激活参数量恒定的消融实验（图 12）中，引入共享专家并进一步细分路由专家可持续提升多项基准性能；但切分越细，通信开销与路由稳定性挑战越大，需结合硬件与计算预算综合权衡。此外，[论文](https://arxiv.org/pdf/2401.06066)在 2B 规模（64 个专家）对比了共享专家数量对 Pile 验证集损失的影响：1、2、4 个共享专家对应的损失分别为 1.808、1.806 和 1.811，**1:3 比例（2 个共享 + 6 个激活路由专家）略占优势**，并在更大规模模型中得以沿用。
+在总参数量与激活参数量恒定的消融实验（图 12）中，引入共享专家并进一步细分路由专家可持续提升多项基准性能；但切分越细，通信开销与路由稳定性挑战越大，需结合硬件与计算预算综合权衡。
+
+此外，[论文](https://arxiv.org/pdf/2401.06066)在 2B 规模（64 个专家）下对比了共享专家数量对 Pile 验证集损失的影响：1、2、4 个共享专家对应的损失分别为 **1.808、1.806、1.811**，**1:3 比例（2 个共享 + 6 个激活路由专家）**略占优势，并在更大规模模型中得以沿用。
 
 - **负载均衡演进**：DeepSeekMoE 早期采用专家级平衡损失 $L_{\text{ExpBal}}$（防止路由坍塌）与设备级平衡损失 $L_{\text{DevBal}}$（如 DeepSeekMoE 145B 与 DeepSeek-V2，用于平衡跨设备负载）；DeepSeek-V3 则取消专家级/设备级辅助损失，改用**无辅助损失（Auxiliary-Loss-Free）的动态偏置项**调节路由，并辅以极小权重的序列级平衡损失与节点受限路由。
+
+**负载均衡方案演进：辅助损失 vs 无辅助损失动态偏置**
+
+| 对比维度 | 传统辅助损失（Aux-Loss） | 无辅助损失动态偏置（DeepSeek-V3） |
+| :--- | :--- | :--- |
+| **调节机制** | 总损失中加入平衡正则项（如 $L_{\text{ExpBal}}$、$L_{\text{DevBal}}$） | 在路由打分上叠加**动态偏置项 $b_i$**（仅用于 Top-$k$ 选择，不进入加权输出） |
+| **梯度影响** | 引入额外平衡梯度，易与语言建模主损失**目标冲突** | **无额外辅助梯度**，不干扰主任务优化方向 |
+| **超参权衡** | 权重过大损害模型质量，过小则引发路由坍塌 | 按历史负载步进增减偏置，辅以**极小权重序列级平衡损失**防单序列极端失衡 |
 
 > **混合精度跨节点通信（DeepSeek-V3）**：前向 dispatch 前将 MoE 上投影前的激活量化为 FP8 传输，反向时对 MoE 下投影前的激活梯度采用类似处理；而前向与反向的 **combine（合并回收专家输出）通信**保留 BF16 格式，以保证关键环节训练精度。简言之：**dispatch 通信用 FP8（省带宽），combine 通信保留 BF16（保精度）**。
 
@@ -945,24 +1175,43 @@ DeepSeekMoE 针对传统 MoE 的**知识混合**与**知识重复**问题，通�
 
 ### 5.2 DeepSeek V4的改进
 
-DeepSeekMoE、DeepSeek-V3 等模型通常在前几层保留 Dense FFN（DeepSeekMoE 指出首层负载均衡收敛特别慢）；而 [DeepSeek-V4 则将前 3 层的 Dense FFN 替换为按 token ID 哈希路由的 Hash MoE 层](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/config.json)，在浅层引入稀疏性的同时规避可学习路由在浅层均衡收敛慢的问题（注：V4 技术报告未给出该替换的具体动机分析）。
+DeepSeekMoE、DeepSeek-V3 等模型通常在前几层保留 Dense FFN（DeepSeekMoE 曾指出首层负载均衡收敛特别慢）。
+
+[DeepSeek-V4 则将前 3 层 Dense FFN 替换为按 token ID 哈希路由的 Hash MoE 层](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/config.json)，在浅层引入稀疏性的同时规避了可学习路由收敛慢的问题。
+
+*注：DeepSeek-V4 技术报告未给出该替换的具体动机分析。*
 
 针对万亿参数 MoE 训练中的反复损失尖峰（DeepSeek 观察到尖峰始终与 MoE 层异常值相关，且路由机制本身会加剧异常值），DeepSeek-V4 引入了两项超越简单回滚的稳训策略：
 
-- **前瞻路由**：解耦路由与主干的同步更新——利用 $\Delta t$ 步之前（步骤 $t - \Delta t$）的历史模型参数前向预计算并缓存步骤 $t$ 的专家分配；配合异步自动检测机制，仅在触发损失尖峰时回滚启用，稳定运行后再切回标准训练。经与计算及专家并行通信的流水线编排，激活期间额外耗时被控制在约 20%，叠加按需触发后整体开销近乎可忽略，且消除了损失尖峰而不损害最终性能。
+- **前瞻路由**：解耦路由与主干的同步更新——利用 $\Delta t$ 步之前（步骤 $t - \Delta t$）的历史模型参数前向预计算并缓存步骤 $t$ 的专家分配；配合异步自动检测机制，仅在触发损失尖峰时回滚启用，稳定运行后再切回标准训练。经与计算及专家并行通信的流水线编排，激活期间额外耗时被控制在约 **20%**，叠加按需触发后整体开销近乎可忽略，且消除了损失尖峰而不损害最终性能。
 - **SwiGLU 钳制**：将 `SwiGLU 的线性分量`钳制在 `[-10, 10]`、将`门控分量`上限钳制为 `10`，直接抑制激活异常值。
 
 > 上述稳训方法已在工程中得到有效验证，但尚未形成完整理论基础，留待社区进一步研究。
+
+**经典 MoE 代表架构演进对比**
+
+| 代表架构 | 路由与专家结构 | 负载均衡 / 稳训方案 | 核心定位与特色 |
+| :--- | :--- | :--- | :--- |
+| **GShard** | **Top-2 TC** 路由，隔层替换 FFN | 辅助均衡损失 + 专家容量限制 | 早期大规模多语言稀疏 Transformer 扩展范式 |
+| **Switch Transformer** | 简化为 **Top-1 TC** 可微门控 | 辅助均衡损失 + **选择性 FP32 路由** + 较小初始化 | 极简路由与数值稳训，降低通信与计算开销 |
+| **DeepSpeed-MoE** | **PR-MoE 金字塔分布** + 固定 MLP 残差 | MoS 分阶段蒸馏 + 分层 All-to-All | 全栈系统与推理效率优化（压缩最高 **3.7×**） |
+| **Mixtral 8×7B** | 每层 **8 选 2** 稀疏 FFN | 标准辅助均衡损失 | 总参 **46.7B** / 激活 **12.9B**，开源高效 MoE 标杆 |
+| **DeepSeekMoE / V3** | **细粒度专家分割 + 共享专家隔离** | V3 改用**无辅助损失动态偏置** + FP8 Dispatch / BF16 Combine | 解决知识混合与重复，兼顾高专业化与训练效率 |
+| **DeepSeek-V4** | **前 3 层 Hash MoE** 替代 Dense FFN | **前瞻路由** + **SwiGLU 钳制**（线性 `[-10, 10]`、门控上限 `10`） | 浅层规避路由慢收敛，抑制万亿参数损失尖峰 |
 
 ## 6 MoE与深度学习
 
 **从固定分工到稀疏动态分工**
 
-传统深度网络（如 CNN）通过不同卷积核逐层并行提取从边缘纹理到高层语义的层次特征，属于**隐式且固定**的分工；MoE 则借助条件路由实现**输入驱动、动态且稀疏**的模块化分工。这在概念上与生物大脑按功能区局部激活的模块化机制直观相似，但工程实现并非一一对应——实际 MoE 系统仍需直面**专家负载均衡、路由器稳定性与分布式通信开销**等挑战。
+传统深度网络（如 CNN）通过不同卷积核逐层并行提取从边缘纹理到高层语义的层次特征，属于**隐式且固定**的分工；MoE 则借助条件路由实现**输入驱动、动态且稀疏**的模块化分工。
+
+这在概念上与生物大脑按功能区局部激活的模块化机制直观相似，但工程实现并非一一对应——实际 MoE 系统仍需直面**专家负载均衡、路由器稳定性与分布式通信开销**等挑战。
 
 **超大规模 MoE 的 RL 微调实践**
 
-在超大规模 MoE 推理模型上，Mind Lab（Macaron AI）基于 `Kimi-K2`（总参数约 `1.04T`、激活约 `32.6B`）结合**混合并行与 LoRA 分片**（在 Dense 层与专家层挂载低秩适配器），以约全参数 RL 10% 的 GPU 成本实现了稳定训练。其实践与分析指出，`大基座模型 + 小规模 LoRA` 的 RL 往往优于`小模型的全参数 RL`——该阶段 RL 受限于基座模型的**先验能力**，更强的基座能产出高质量训练轨迹，从而显著提升 RL 学习效率。
+在超大规模 MoE 推理模型上，Mind Lab（Macaron AI）基于 `Kimi-K2`（总参数约 **1.04T**、激活约 **32.6B**）结合**混合并行与 LoRA 分片**（在 Dense 层与专家层挂载低秩适配器），以约全参数 RL **10%** 的 GPU 成本实现了稳定训练。
+
+> **核心结论**：`大基座模型 + 小规模 LoRA` 的 RL 往往优于`小模型的全参数 RL`——该阶段 RL 受限于基座模型的**先验能力**，更强的基座能产出高质量训练轨迹，从而显著提升 RL 学习效率。
 
 超大规模 MoE 做 RL 面临四大瓶颈：**路由不均衡**、**跨节点通信压力**、**多维并行布局复杂**（TP/PP/EP/SP）以及**训练-推理不一致**。对此，Mind Lab 团队（基于 Kimi-K2）采用了三项工程优化：
 
@@ -976,7 +1225,8 @@ DeepSeekMoE、DeepSeek-V3 等模型通常在前几层保留 Dense FFN（DeepSeek
 
 ### 7.1 课程总结
 
-**本章梳理了标准 Attention 的改进、MoE 的核心原理与主流路由机制**，并分析了其在大规模训练中面临的稳定性挑战。结合前沿实践，我们探讨了如何从**架构与计算设计**（如 DeepSeek-V4 的浅层 Hash MoE 与 SwiGLU 钳制）和**训练策略**（如前瞻路由）两方面提升 MoE 的**训练稳定性**；此外，Kimi K3、Nemotron 3 等模型正进一步探索 LatentMoE 等前沿方向。
+- **注意力与稀疏架构**：梳理了标准 Attention 的改进路径（Hybrid Attention、KDA、DSA）以及 MoE 的核心原理、主流路由机制（TC、EC、Hash/LSH）与负载均衡策略。
+- **大规模稳训与前沿探索**：结合前沿实践，剖析了如何从**架构设计**（细粒度与共享专家、DeepSeek-V4 浅层 Hash MoE 与 SwiGLU 钳制）和**训练策略**（无辅助损失动态偏置、前瞻路由）两方面提升 MoE 训练稳定性；此外，Kimi K3、Nemotron 3 等模型正进一步探索 LatentMoE 等前沿方向。
 
 ### 7.2 测试题
 
