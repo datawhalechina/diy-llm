@@ -110,8 +110,8 @@ $$\mathcal{L}^{I} = \sum_t D_{\mathrm{KL}}\!\left(p_{t,:} \,\Big\|\, \mathrm{Sof
 | :--- | :--- | :--- | :--- |
 | **标准 Attention** | **$O(n^2 d)$** | 随 $n$ **线性增长**（KV Cache） | 全局精确交互、训练并行度高；长序列算力与显存开销大 |
 | **线性注意力 / SSM** | **$O(n d^2)$**（多头 $O(n d d_h)$） | **常数级**（固定状态矩阵） | 长程高效、显存恒定；精确回忆与检索偏弱（Mamba、GDN、KDA） |
-| **Hybrid Attention** | 线性与局部 $O(n^2 d)$ 混配 | **大幅缩减**（仅部分层存 KV） | 如 **3:1** 混配兼顾效率与精度；最优配比需实测（Nemotron 3、Kimi Linear） |
-| **DSA 稀疏注意力** | 主注意力 **$O(n k d)$**（$k \ll n$） | 按 Top-$k$ 稀疏读取标准 KV | 轻量索引器筛选 Top-$k$（**$k=2048$**）；需两阶段预热与解耦训练（DeepSeek-V3.2） |
+| **Hybrid Attention** | 线性与少数全局全注意力 $O(n^2 d)$ 混配 | **大幅缩减**（仅全注意力层存 KV） | 如 **3:1** 混配兼顾效率与精度；最优配比需实测（Nemotron 3、Kimi Linear） |
+| **DSA 稀疏注意力** | 主注意力 **$O(n k d)$**（$k \ll n$） | 仍随 $n$ **线性存储**，按 Top-$k$ 稀疏读取（DeepSeek-V3.2 结合 MLA 压缩 KV） | 轻量索引器筛选 Top-$k$（**$k=2048$**）；需两阶段预热与解耦训练（DeepSeek-V3.2） |
 
 缓解 Attention 的长序列开销后，参数占比最高、承担知识存储的稠密 FFN 成为扩容的核心瓶颈——将单一 FFN 稀疏化为条件激活的专家网络，便切入本章核心的 **MoE 架构**。
 
@@ -556,11 +556,11 @@ if __name__ == "__main__":
 
 **2. Switch Transformer（极简路由与数值稳训）**
 
-- **Top-1 可微门控与辅助损失**：每个 token 仅分派至得分最高的单个专家，并以全专家 Softmax 概率 $p_i(x)$ 加权输出（$y = p_i(x)E_i(x)$，图 9），既保路由器可微又大幅减少跨设备通信；配合经典辅助均衡损失约束负载均匀（$f_i$ 为专家 $i$ 分配到的 token 占比，$P_i$ 为平均路由概率，完全均衡时取最小值 $\alpha$）：
+- **Top-1 可微门控与辅助损失**：每个 token 仅分派至得分最高的单个专家，并以全专家 Softmax 概率 $p_i(x)$ 加权输出（$y = p_i(x)E_i(x)$，图 9），既保路由器可微又大幅减少跨设备通信；配合经典辅助均衡损失约束负载均匀（$f_i$ 为专家 $i$ 分配到的 token 占比，$P_i$ 为平均路由概率，完全均衡（$f_i = P_i = 1/N$）时取值为 $\alpha$；在 $P_i$ 与 $f_i$ 同序或一致的理想条件下于均匀分布处取最小值 $\alpha$）：
 
   $$\mathcal{L}_{\text{aux}} = \alpha \cdot N \sum_{i=1}^{N} f_i \cdot P_i$$
 
-- **容量溢流与稳训技巧**：单专家超容量 token 跳过计算直接走残差（无梯度）；主体采用 `bfloat16`、仅路由内部临时升至 `float32`（**选择性精度**），并缩小初始化尺度以压低早期梯度方差。*（注：常并提的 **Router Z-loss** $\mathcal{L}_z = \frac{1}{B}\sum_{i=1}^B(\log\sum_{j=1}^N e^{z_j^{(i)}})^2$ 由同一团队后续的 **ST-MoE**（Zoph et al., 2022）提出，其中 $z_j^{(i)}$ 为第 $i$ 个 token 对第 $j$ 个专家的路由 logit，用于惩罚 logits 幅度。）*
+- **容量溢流与稳训技巧**：单专家超容量 token 跳过专家计算、经残差直通下一层（仅保留残差梯度，不经专家支路反传）；主体采用 `bfloat16`、仅路由内部临时升至 `float32`（**选择性精度**），并缩小初始化尺度以压低早期梯度方差。*（注：常并提的 **Router Z-loss** $\mathcal{L}_z = \frac{1}{B}\sum_{i=1}^B(\log\sum_{j=1}^N e^{z_j^{(i)}})^2$ 由同一团队后续的 **ST-MoE**（Zoph et al., 2022）提出，其中 $z_j^{(i)}$ 为第 $i$ 个 token 对第 $j$ 个专家的路由 logit，用于惩罚 logits 幅度。）*
 
 <div align="center">
   <img src="./images/5-9-混合专家模型变体.png" alt="Switch Transformer" width="800">
@@ -887,7 +887,7 @@ class MoELayer(nn.Module):
 
 **第四步：构建完整的 Transformer 板块**
 
-每个 Block 采用 Pre-LN 结构串联自注意力与 FFN/MoE 两个子层（对应图 9），按 `use_moe` 灵活切换：
+每个 Block 沿用图 9 的 `Self-Attention → FFN/MoE` 子层顺序，并改用更利稳训的 **Pre-LN** 残差结构（区别于图 9 示意的 Post-LN），按 `use_moe` 灵活切换：
 
 ```python
 # TransformerBlock.forward：Pre-LN 残差结构 + 按层切换 MoE / FFN
@@ -1086,7 +1086,7 @@ $$g'_{i,t} = \begin{cases} s_{i,t}, & s_{i,t} + b_i \in \mathrm{TopK}(\{s_{j,t} 
 | **梯度影响** | 引入额外平衡梯度，易与语言建模主损失**目标冲突** | **无额外辅助梯度**，不干扰主任务优化方向 |
 | **超参权衡** | 权重过大损质量、过小引发路由坍塌 | 按负载步进更新 $b_i \leftarrow b_i \mp \gamma$，辅以**极小权重序列级平衡损失** |
 
-> **混合精度跨节点通信（DeepSeek-V3）**：前向 **dispatch**（MoE 上投影前激活）及反向对应梯度均量化为 **FP8** 传输以省带宽；前向与反向的 **combine**（合并回收专家输出）则保留 **BF16** 以守住关键精度。
+> **混合精度跨节点通信（DeepSeek-V3）**：前向 **dispatch**（MoE 上投影前激活）与反向 **dispatch**（MoE 下投影前激活梯度）均量化为 **FP8** 传输以省带宽；前向 **combine**（合并回收专家输出）与反向 **combine**（合并回收专家输入梯度）则保留 **BF16** 以守住关键精度。
 
 ---
 
