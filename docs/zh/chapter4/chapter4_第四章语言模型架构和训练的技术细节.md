@@ -207,7 +207,7 @@ $$
   <p><em>图 5. models</em></p>
 </div>
 
-> **勘误说明**：图 5 原始表格有两处已知勘误：GPT-2 与 GPT-3 实际采用**可学习绝对位置编码**（Learned Absolute），而非正弦编码（Sine，见图 16）；PaLM (540B) 实际采用**无偏置 LayerNorm**，而非 RMSNorm。
+> **勘误说明**：图 5 原始表格存在三处已知勘误：GPT-2 与 GPT-3 实际采用**可学习绝对位置编码**（Learned Absolute），而非正弦编码（Sine，见图 16）；PaLM (540B) 实际采用**无偏置 LayerNorm**，而非 RMSNorm；Gopher (280B) 与 Chinchilla 实际采用 **GELU** 激活函数，而非 ReLU。
 
 经过多轮探索，主流稠密模型（如 LLaMA、Qwen 2.5、Gemma 3、OLMo 2、Phi-4、Command A 等）整体向 LLaMA 风格趋同（如 2023 年起普遍转向 RoPE；开源标杆地位也正由 LLaMA 与 Qwen 系列共同塑造）。
 
@@ -585,7 +585,7 @@ $$
 
 - **低秩联合缓存**：单 token $h_t$ 跨 $N$ 层缓存从 $O(N \cdot d)$ 降至联合潜在向量 $c_t^{KV}$ 的 $O(N \cdot r)$，生成时一次性算好缓存。
 - **解耦 RoPE 分支**：保留不进入 latent 的独立位置分支 $k^R = \mathrm{RoPE}(xW^{KR})$，避免 RoPE 破坏矩阵吸收。
-- **矩阵吸收（Matrix Absorption）**：推理时将 $W^{UK}$ 吸收进 $W^Q$（或 $W^{UQ}$）、$W^{UV}$ 吸收进 $W^O$，解码**无需还原完整 $K, V$**。每 token 每层仅存 $c^{KV}$（$r$ 维）与 $k^R$（$d_h^R$ 维），使 DeepSeek-V2 KV 缓存削减 **93.3%**（图 21 中约 **93%**）。
+- **矩阵吸收（Matrix Absorption）**：推理时将 $W^{UK}$ 吸收进 $W^Q$（或 $W^{UQ}$）、$W^{UV}$ 吸收进 $W^O$，解码**无需还原完整 $K, V$**。每 token 每层仅存 $c^{KV}$（$r$ 维）与 $k^R$（$d_h^R$ 维，见图 21），使 DeepSeek-V2 相比 DeepSeek 67B 的 KV 缓存削减 **93.3%**。
 
 <div align="center">
   <img src="./images/4-20-MLA_exp.png" alt="MLA_exp" width="800">
