@@ -28,7 +28,7 @@
   <p><em>图 2. llama4的基准性能</em></p>
 </div>
 
-[Llama 4 Behemoth 指令微调版本的基准性能](https://ai.meta.com/blog/llama-4-multimodal-intelligence/)，在其技术报告里展示了其在 MMLU-Pro、MATH500、GPQA 等多个基准上的表现。
+[Llama 4 Behemoth 预览版（尚在训练中）的基准性能](https://ai.meta.com/blog/llama-4-multimodal-intelligence/)，Meta 在其官方发布博客中展示了该模型内部最佳运行在 MMLU-Pro、MATH-500、GPQA Diamond 等多个基准上的阶段性表现。
 
 <div align="center">
   <img src="./images/12-3-OLMo的基准性能.png" alt="OLMo的基准性能" width="800">
@@ -39,11 +39,11 @@
 
 大部分语言模型都会在大致相同的基准上进行评估，但它们并非完全一致。那么，这些基准究竟是什么？这些数字又意味着什么？
 
-下面是一个来自于 [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard)网站的例子，他展示了不同模型在多个基准测试上的性能排行：
+下面是一个来自于 [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard) 网站的例子（Core Scenarios 分组）。该页面支持在 Accuracy（准确率/能力得分）与 Efficiency（推理耗时）等视图之间切换；下图中展示的是 Efficiency 视图下各模型在多个基准上的观测推理耗时（Observed inference time，单位：秒，按耗时降序排列，数值越小代表响应越快）：
 
 <div align="center">
-  <img src="./images/12-4-HELM-capibities.png" alt="不同模型在 HELM 网站上的性能排行榜" width="800">
-  <p><em>图 4. 不同模型在 HELM 网站上的性能排行榜</em></p>
+  <img src="./images/12-4-HELM-capibities.png" alt="不同模型在 HELM 网站上的推理耗时视图（Efficiency）" width="800">
+  <p><em>图 4. 不同模型在 HELM 网站上的推理耗时视图（Observed inference time，单位：秒）</em></p>
 </div>
 
 除了上面的介绍之外，国内也有很多类似的大模型榜单。OpenCompass是由上海人工智能实验室（上海AI实验室)于2023年8月正式推出的大模型开放评测体系：
@@ -69,27 +69,27 @@
   <p><em>图 7. 不同模型在 Artificial Analysis 网站上的性能排行榜</em></p>
 </div>
 
-像 Artificial Analysis 这样的网站，就将模型的性能与每 token 的成本结合起来，绘制出帕累托前沿（Pareto Frontier）。这揭示了一个现实：顶级模型（如 O3）虽然强大，但价格昂贵；而一些排名稍后的模型，可能在性能和成本之间取得了更好的平衡。智能纵坐标的智能指数包含以下测试： MMLU-Pro、GPQA Diamond、Humanity's Last Exam、LiveCodeBench、SciCode、AIME 2025、IFBench、AA-LCR、Terminal-Bench Hard 和 𝜏²-Bench Telecom 。
+像 Artificial Analysis 这样的网站，会将模型的智能指数与**运行整套基准的总成本**（Cost to Run Intelligence Index，同时反映每 token 单价以及含思考过程在内的输出 token 消耗量）结合起来展示性价比权衡（可用于观察帕累托前沿，图中绿色区域标出了最具吸引力的象限）。这揭示了一个现实：顶级推理模型（如 o3、GPT-5.1 (high) 等）虽然强大，但运行总开销昂贵；而一些排名稍后的模型，可能在性能与总成本之间取得了更好的平衡。纵坐标的智能指数包含以下测试：MMLU-Pro、GPQA Diamond、Humanity's Last Exam、LiveCodeBench、SciCode、AIME 2025、IFBench、AA-LCR、Terminal-Bench Hard 和 𝜏²-Bench Telecom。
 
 <div align="center">
-  <img src="./images/12-8-Intelligence vs Cost to Run Artificial Analysis Intelligence Index.png" alt="不同模型在 Artificial Analysis 网站上的性能 vs 成本对比" width="800">
-  <p><em>图 8. 不同模型在 Artificial Analysis 网站上的性能 vs 成本对比</em></p>
+  <img src="./images/12-8-Intelligence vs Cost to Run Artificial Analysis Intelligence Index.png" alt="不同模型在 Artificial Analysis 网站上的智能指数 vs 运行整套基准总成本对比" width="800">
+  <p><em>图 8. 不同模型在 Artificial Analysis 网站上的智能指数 vs 运行整套基准总成本对比</em></p>
 </div>
 
 ### 2.3 用户选择与市场反馈
 
-另一种“评估”是看用户实际选择了谁。[OpenRouter](https://openrouter.ai/rankings) 网站通过路由流量到不同的模型，积累了大量关于用户偏好的数据。根据发送到每个模型的 token 数量，可以生成一个“使用量”排行榜。这个榜单显示，OpenAI、Anthropic、Google 以及国内的 Deepseek 和 Qwen 模型目前占据主导地位。这表明，在真实世界中，“被广泛使用”本身就是一个强有力的“好”的指标。
+另一种“评估”是看用户实际选择了谁。[OpenRouter](https://openrouter.ai/rankings) 网站通过路由流量到不同的模型，积累了大量关于用户偏好的数据。根据发送到各厂商模型的 token 数量，可以生成一个“使用量”排行榜。如图 9 所示（2025 年 11 月 30 日快照），xAI（x-ai，30.8%）、Google、Anthropic、OpenAI 以及国内的 DeepSeek 和 Qwen 等厂商的模型占据了主要份额。这表明，在真实世界中，“被广泛使用”本身就是一个强有力的“好”的指标。
 
 <div align="center">
   <img src="./images/12-9-不同厂商token使用排行榜.png" alt="不同厂商token使用排行榜" width="800">
   <p><em>图 9. 不同厂商token使用排行榜</em></p>
 </div>
 
-除以上之外，还有一个很受欢迎的评测榜单是[Chatbot Arena](https://huggingface.co/spaces/lmarena-ai/lmarena-leaderboard)。它是由国际开放研究组织 LMSYS Org 推出的大模型竞技评测平台，最大特点是采用**匿名盲测**机制随机配对模型，通过**用户投票**结合 Elo 评分系统量化模型能力。该平台由加州大学伯克利分校、圣地亚哥分校和卡内基梅隆大学研究人员联合开发，支持多轮对话与针对性榜单评测。
+除以上之外，还有一个很受欢迎的评测榜单是[Chatbot Arena](https://huggingface.co/spaces/lmarena-ai/lmarena-leaderboard)。它是由国际开放研究组织 LMSYS Org 推出的大模型竞技评测平台，最大特点是采用**匿名盲测**机制随机配对模型，早期采用在线 Elo 评分，2023 年 12 月起改用基于**用户投票**的 **Bradley–Terry（BT）模型**最大似然估计（结果仍换算为类 Elo 刻度的 Arena Score 并给出置信区间）来量化模型能力。该平台由加州大学伯克利分校、圣地亚哥分校和卡内基梅隆大学研究人员联合开发，支持多轮对话与针对性榜单评测。
 
 <div align="center">
-  <img src="./images/12-10-chatbot-arera.png" alt="不同模型在 SuperCLUE 网站上的性能排行榜" width="800">
-  <p><em>图 10. 不同模型在 SuperCLUE 网站上的性能排行榜</em></p>
+  <img src="./images/12-10-chatbot-arera.png" alt="不同模型在 Chatbot Arena（Text Arena）上的性能排行榜" width="800">
+  <p><em>图 10. 不同模型在 Chatbot Arena（Text Arena）上的性能排行榜</em></p>
 </div>
 
 ### 2.4 主观评价与社区口碑
@@ -110,7 +110,7 @@
 > 翻译：我的感受是，当前正面临一场评估危机。我现在真的不知道该看哪些指标了。
 MMLU 在过去几年里是个不错且有用的基准，但那段时期早已结束。
 SWE-Bench Verified（基于真实、实用且经过验证的问题）我非常喜欢，也很出色，但它本身的覆盖范围又太窄了。
-> Chatbot Arena 被过度关注（部分或许是我的责任？），以至于大模型实验室开始严重过拟合它——手段包括从 API 请求中挖掘提示词（prompt mining）、用大量私有评估集反复测试，更糟糕的是，甚至直接将排行榜排名用作训练监督信号。我觉得它目前勉强还能用，毕竟还没有明显“更好”的替代方案，但其信号质量似乎正在下滑。
+> Chatbot Arena 被过度关注（部分或许是我的责任？），以至于大模型实验室开始严重过拟合它——手段包括从 API 请求中挖掘提示词（prompt mining）、向平台密集投放大量未公开的私有模型变体进行盲测刷榜（private evals bombardment），更糟糕的是，甚至直接将排行榜排名用作训练监督信号。我觉得它目前勉强还能用，毕竟还没有明显“更好”的替代方案，但其信号质量似乎正在下滑。
 > 现在出现了一些私有的评估集，将它们组合成一个集成评估体系，或许是一条有希望的前进方向。
 在缺乏优秀综合性评估手段的情况下，我曾尝试转向“感觉检查”（vibe checks），但现在我担心这种做法具有误导性——容易带来确认偏误、样本量太小等问题，实在不够可靠。
 >
@@ -148,7 +148,7 @@ SWE-Bench Verified（基于真实、实用且经过验证的问题）我非常�
 **如何评估输出？**
 
 - 参考答案是否准确无误？
-- 使用什么指标？对于代码生成，是 pass@1（模型生成一个回答，输出回答和标准答案一样即为正确）还是 pass@10（模型一次生成十个回答，只要十个输出回答里有一个和标准答案一样即为正确））？
+- 使用什么指标？对于代码生成，是 pass@1（模型生成 1 份代码，通过该题全部单元测试即为正确）还是 pass@10（模型生成 10 份代码，只要其中至少有 1 份通过全部单元测试即为正确；实际评测通常对每题采样 $n \ge k$ 次、统计通过全部单元测试的次数 $c$，使用无偏估计 $\text{pass@}k = \mathbb{E}\left[1 - \frac{\binom{n-c}{k}}{\binom{n}{k}}\right]$ 计算）？
 - 如何考量成本？模型性能不应只看准确率，还要考虑计算成本。例如：一个更大但仅略优的模型，是否值得其高推理延迟或训练开销？在资源受限场景（如移动端、低延迟服务），成本是关键约束。
 - 如何处理不对称错误？某些错误的代价远高于其他错误。在医疗、金融、法律等高风险领域中，幻觉（hallucination）的代价远高于其他错误。
 - 如何评估开放域生成任务？当没有标准答案时（如“写一个关于斯坦福的精彩故事”），评估变得极其困难。常见做法：
@@ -174,12 +174,12 @@ SWE-Bench Verified（基于真实、实用且经过验证的问题）我非常�
 语言模型的本质是一个概率分布 p(x)，它对任意一段 token 序列 x 给出一个概率值 —— 即这个序列“有多大概率被模型生成”。困惑度衡量了模型对某个数据集分配高概率的能力。在预训练阶段，模型的目标就是最小化训练集上的困惑度。数值越小越好 —— 表示模型认为这些数据“很自然”，预测能力强。
 
 $$
-\text{Perplexity} = \left( \frac{1}{p(D)} \right)^{1/N}
+\text{Perplexity}(D) = \left( \frac{1}{p(D)} \right)^{1/N} = \exp\left( -\frac{1}{N} \log p(D) \right)
 $$
 
-其中 $p(D)$ 是模型给整个数据集 $D$ 中所有句子联合概率的乘积（通常取 log 求和再指数还原）；$|D|$ 是数据集中 token 的总数量。
+其中 $p(D)$ 是模型给整个数据集 $D$ 中所有文本序列联合概率的乘积（实际计算时对各 token 条件对数概率求和再取指数，以避免数值下溢）；$N = |D|$ 是数据集中 token 的总数量。
 
-### 4.2 什么要用测试集？
+### 4.2 为什么要用测试集？
 
 在预训练阶段，我们通过最小化训练集上的困惑度来优化模型参数。但为了评估模型是否真的“学会了语言”，我们必须在 **未见过的数据（测试集）** 上测量困惑度，这才是模型泛化能力的体现。
 
@@ -193,7 +193,7 @@ $$
 |--------|------|
 | **Penn Treebank (PTB)** | 小规模，华尔街日报语料，常用于早期 RNN/LSTM 实验 |
 | **WikiText-103** | 基于维基百科的大规模英文语料，更贴近真实语言分布 |
-| **One Billion Word Benchmark (1BW)** | 来自机器翻译数据集（欧洲议会、联合国文件、新闻），词汇量大，挑战性强 |
+| **One Billion Word Benchmark (1BW)** | 来自 WMT11 机器翻译任务的英文新闻爬取语料（News Crawl，约 8 亿词，经句子级打乱），词汇量大，挑战性强 |
 
 > 这些数据集曾是衡量模型性能的“黄金标准”。
 
@@ -206,7 +206,7 @@ $$
   <p><em>图 12. CNN+LSTM 架构显著降低困惑度</em></p>
 </div>
 
-OpenAI 在 [《Language Models are Unsupervised Multitask Learners》](https://cdn.openai.com/better-language-models/) 论文中发布的 GPT-2，在 WebText（来自 Reddit 链接的网页文本，约 40GB）上训练，然后直接在标准数据集上做 zero-shot（零样本）评估。
+OpenAI 在 [《Language Models are Unsupervised Multitask Learners》](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) 论文中发布的 GPT-2，在 WebText（来自 Reddit 链接的网页文本，约 40GB）上训练，然后直接在标准数据集上做 zero-shot（零样本）评估。
 这属于“分布外评估”（out-of-distribution），因为训练数据和测试数据来源不同。但它表现很好，说明大规模、多样化的训练数据能带来强大的泛化能力。
 
 <div align="center">
@@ -219,7 +219,7 @@ OpenAI 在 [《Language Models are Unsupervised Multitask Learners》](https://c
 发现：
 - 随着模型变大，困惑度持续下降 → 表明更大的模型能更好地拟合语言分布。
 - 在某些任务上（如 LAMBADA），准确率也随模型增大而提高 → 说明语言建模能力迁移到下游任务是有益的。
-- 但在 1BW 上，大模型改进幅度较小 → 说明该数据集难度更高或已接近极限。
+- 但在 1BW 上，尽管 GPT-2 随规模增大困惑度显著下降（75.20 → 42.16），即便最大模型仍明显落后于专门在该数据集上训练的 SOTA（21.8）→ 论文指出，这主要是因为 1BW 是其中规模最大的数据集，且其句子级打乱的预处理破坏了长程上下文结构，与 GPT-2 的文档级训练分布存在失配。
 
 ### 4.5 为什么困惑度仍重要？
 
@@ -241,7 +241,7 @@ OpenAI 在 [《Language Models are Unsupervised Multitask Learners》](https://c
 
 ### 4.7 “困惑度最大主义者”的哲学观点
 
-这是一种理想主义/理论派的观点，他们假设真实世界语言分布是 t，你的模型是 p。最优困惑度就是真实分布的熵 H(t) —— 只有当 p = t 时才能达到。如果你完美建模了真实分布 t，那你就能解决所有语言相关任务（因为任务只是分布的一部分）。因此，`不断降低困惑度 → 最终逼近真实分布 → 实现通用人工智能（AGI）`。
+这是一种理想主义/理论派的观点，他们假设真实世界语言分布是 $t$，你的模型是 $p$。模型在真实分布上的交叉熵 $H(t, p) = H(t) + D_{\mathrm{KL}}(t \| p)$ 最小值为真实分布的熵 $H(t)$，对应的**最优困惑度为 $\exp(H(t))$**（若以 2 为底计算熵，则为 $2^{H(t)}$）——只有当 $p = t$ 时才能达到。如果你完美建模了真实分布 $t$，那你就能解决所有语言相关任务（因为任务只是分布的一部分）。因此，`不断降低困惑度 → 最终逼近真实分布 → 实现通用人工智能（AGI）`。
 
 这听起来很酷，但值得注意的是，现实中，我们并不需要完美建模整个语言分布，很多“边缘”或“无关紧要”的部分对人类任务没用。一味追求最低困惑度可能是资源浪费。
 
@@ -292,7 +292,7 @@ OpenAI 在 [《Language Models are Unsupervised Multitask Learners》](https://c
 
 **常识推理任务**
 
-[HellaSwag](https://arxiv.org/pdf/1905.07830)是一个常识推理任务。通常是给定一个视频片段或一段文字描述（premise），然后给出四个选项（A, B, C, D），要求选出最符合常识、最自然、最可能发生的后续动作。它强调的是日常生活的常识推理（commonsense reasoning）和行为合理性判断。
+[HellaSwag](https://arxiv.org/pdf/1905.07830) 是一个纯文本常识推理任务。给定一段描述日常场景的文字上下文（premise，源自 ActivityNet Captions 视频事件文字描述或 WikiHow 指南），然后给出四个文本选项（A, B, C, D），要求选出最符合常识、最自然、最可能发生的后续动作。它强调的是日常生活的常识推理（commonsense reasoning）和行为合理性判断。
 
 <div align="center">
   <img src="./images/12-15-HellaSwag常识推理样例.png" alt="HellaSwag常识推理样例" width="800">
@@ -304,11 +304,11 @@ OpenAI 在 [《Language Models are Unsupervised Multitask Learners》](https://c
 > 一位女士正站在室外，手里拿着一只水桶，身边还有一只狗。那只狗四处奔跑，试图躲过洗澡。她……
 >
 > A. 用肥皂冲洗水桶，然后用吹风机吹干狗的头。
-> B. 用水管防止它被弄湿。
+> B. 用水管防止它沾上肥皂。
 > C. 把狗弄湿了，结果它又跑掉了。 ← 正确
 > D. 和狗一起钻进浴缸里。
 
-解析：现实中，狗通常讨厌洗澡，主人一泼水它就逃跑；所以“先弄湿 → 狗逃跑”是最常见、最自然的流程；A、B、D 要么违反常识（狗不可能乖乖吹头），要么操作不合理（用水管“防止”弄湿？）
+解析：现实中，狗通常讨厌洗澡，主人一泼水它就逃跑；所以“先弄湿 → 狗逃跑”是最常见、最自然的流程；A、B、D 要么违反常识（给试图逃跑的狗先洗桶再吹头、或和狗一起钻进室外不存在的浴缸），要么语境不合理（尚未打肥皂却用水管“防止沾上肥皂”）。
 
 案例 2：交通规则
 
@@ -331,14 +331,12 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
 
 [MMLU](https://arxiv.org/pdf/2009.03300.pdf) 包含 57 个学科（从数学、历史到法律、伦理）的多项选择题。问题源自网络，由学生收集。它更侧重于知识而非语言理解。
 
-最初用 GPT-3 的少样本提示进行评估，最大型号的 X-Large 只能取得不到 0.5 的分数，现在最强的 LLM 在 MMLU 上最高分已达90+。
+最初用 GPT-3 的少样本提示进行评估，最大型号的 X-Large 只能取得不到 0.5（43.9%）的分数，而如今前沿 LLM 在原始 MMLU 上的准确率已超过 90%，逐渐趋于饱和。
 
 <div align="center">
   <img src="./images/12-16-GPT-3在MMLU上的少样本提示.png" alt="GPT-3在MMLU上的少样本提示" width="800">
   <p><em>图 16. GPT-3在MMLU上的少样本提示</em></p>
 </div>
-
-当前顶尖模型（如 Geimini 3 Pro Preview）在 [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/mmlu_pro) 上可以看到，已达到 90.3% 的准确率。
 
 ### 5.2 MMLU-Pro
 
@@ -348,6 +346,8 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
   <img src="./images/12-17-MMLU-pro对比MMLU.png" alt="MMLU-pro对比MMLU" width="800">
   <p><em>图 17. MMLU-pro对比MMLU</em></p>
 </div>
+
+不过随着模型能力的持续提升，当前顶尖模型（如 Gemini 3 Pro Preview）在 HELM 的 [MMLU-Pro 榜单](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/mmlu_pro)上也已达到 90.3% 的准确率。
 
 ### 5.3 C-Eval：中文多学科知识评测
 
@@ -359,18 +359,18 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
 
 ### 5.4 GPQA (Graduate-Level Google-Proof Q&A)
 
-[GPQA](https://arxiv.org/abs/2311.12022) 由 61 名 PhD 通过 Upwork 平台设计的高难度问题。目标是创建“防谷歌”问题，即非专家即使花 30 分钟用谷歌搜索也难以解答。
+[GPQA](https://arxiv.org/abs/2311.12022) 由 61 名拥有或正在攻读博士学位的领域专家通过 Upwork 平台设计的高难度科学问题。目标是创建“防谷歌”问题，即非专家即使花超过 30 分钟不受限制地使用谷歌搜索也难以解答。
 
-- 博士级专家实现了 65% 的 accuracy
-- 非专家在可访问谷歌的条件下，在 30 分钟内达到了 34% 的accuracy
-- GPT-4 实现了 39%
+- 博士级领域专家准确率为 65%（剔除专家事后承认的明显失误后为 74%）
+- 高水平非专家验证者在可不受限制使用网络搜索、且平均每题花费超过 30 分钟（约 37 分钟）的条件下，准确率仍仅为 34%
+- 当时最强的 GPT-4 基线准确率为 39%
 
 <div align="center">
-  <img src="./images/12-18-MMLU-pro对比MMLU.png" alt="MMLU-pro对比MMLU" width="800">
-  <p><em>图 18. MMLU-pro对比MMLU</em></p>
+  <img src="./images/12-18-MMLU-pro对比MMLU.png" alt="GPQA 的出题与验证流程" width="800">
+  <p><em>图 18. GPQA 的出题与验证流程</em></p>
 </div>
 
-当前顶尖模型（如 Geimini 3 Pro Preview）在 [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/gpqa) 上可以看到，已达到 80.3% 的准确率，显示出巨大进展。
+当前顶尖模型（如 Gemini 3 Pro Preview）在 [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/gpqa) 上可以看到，已达到 80.3% 的准确率，显示出巨大进展。
 
 ### 5.5 Humanity's Last Exam
 
@@ -381,7 +381,7 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
   <p><em>图 19. Humanity's Last Exam 收集筛选流程</em></p>
 </div>
 
-当前顶尖模型（如 Geimini 3 Pro Preview）在  https://agi.safe.ai/ 上可以看到，已达到 38.3% 的准确率。
+当前顶尖模型（如 Gemini 3 Pro Preview）在 https://agi.safe.ai/ 上可以看到，已达到 38.3% 的准确率。
 
 ## 6 指令遵循基准
 
@@ -389,14 +389,14 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
 
 ### 6.1 Chatbot Arena
 
-[Chatbot Arena](https://arxiv.org/abs/2403.04132) 采用“盲测”和 ELO 评分系统。真实用户提交提示，同时收到两个匿名模型的回复，并选择更优者。优点是输入动态、能容纳新模型。问题在于评估者是网站访客，样本可能存在偏差；ELO 分数可能被策略性操纵。
+[Chatbot Arena](https://arxiv.org/abs/2403.04132) 采用匿名“盲测”机制：真实用户提交提示，同时收到两个匿名模型的回复，并选择更优者。平台早期使用在线 Elo 评分，2023 年 12 月起（亦即所引论文采用的方法）改用 Bradley–Terry（BT）模型对全部历史投票进行最大似然估计，并将结果换算到类 Elo 刻度同时给出置信区间。优点是输入动态、能容纳新模型。问题在于评估者是网站访客，样本可能存在偏差；排行榜分数也可能被策略性操纵。
 
 <div align="center">
   <img src="./images/12-20-Chatbot Arena 分数排行榜单.png" alt="Chatbot Arena 分数排行榜单" width="800">
   <p><em>图 20. Chatbot Arena 分数排行榜单</em></p>
 </div>
 
-在其[排行榜单](https://huggingface.co/spaces/lmarena-ai/chatbot-arena-leaderboard)里我们可以看到，当前表现最好的是 Geimini 3 Pro ，Arena Score 达到了 1492 分。Arena Score 是一个经过统计校准的能力分数，其数值差异直接对应模型在人类偏好盲测中的胜率。
+在其[排行榜单](https://huggingface.co/spaces/lmarena-ai/chatbot-arena-leaderboard)里我们可以看到，当前表现最好的是 Gemini 3 Pro，Arena Score 达到了 1492 分。Arena Score 是一个经过统计校准的能力分数，其数值差异直接对应模型在人类偏好盲测中的胜率。
 
 ### 6.2 IFEval (Instruction-Following Eval)
 
@@ -425,14 +425,14 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
 
 ### 6.4 WildBench
 
-[WildBench](https://arxiv.org/pdf/2406.04770) 从100多万条真实人机对话中采样构建评估集，并使用 GPT-4-Turbo 作为裁判，配合检查清单确保评估维度的全面性。其结果与 Chatbot Arena 高度相关（相关系数 0.95），被视为新基准有效性的“事实上的”检验标准。
+[WildBench](https://arxiv.org/pdf/2406.04770) 从 100 多万条真实人机对话中采样构建了 1,024 条高难度评估任务，并使用 GPT-4-Turbo 作为裁判，配合任务检查清单确保评估维度的全面性。其评分结果与 Chatbot Arena 高度相关（WB-Score 皮尔逊相关系数达 0.955，WB-Reward 达 0.984）——而与 Chatbot Arena 的一致性，往往被视为检验新基准有效性的“事实上的”参考标准。
 
 <div align="center">
   <img src="./images/12-24-WildBench构建流程.png" alt="WildBench构建流程" width="800">
   <p><em>图 24. WildBench构建流程</em></p>
 </div>
 
-在 HELM 的 [Leaderboard WildBench](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/wildbench) 上我们可以看到，当前前沿模型在IFEval 能达到 0.866 的准确度。
+在 HELM 的 [Leaderboard WildBench](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/wildbench) 上我们可以看到，当前排名最高的模型在 WildBench 上的 WB Score 达到 0.866（由裁判模型依据任务检查清单打分并在 HELM 中折算至 0–1 区间）。
 
 <div align="center">
   <img src="./images/12-25-HELM上不同模型在WildBench的排行榜.png" alt="HELM上不同模型在WildBench的排行榜" width="800">
@@ -466,9 +466,9 @@ HellaSwag 可以看作是“情境下的困惑度”，模型不需要输出概�
   <p><em>图 28. 不同模型在CyBench的排行榜</em></p>
 </div>
 
-### 7.3 MLEBenc:
+### 7.3 MLE-bench
 
-[MLEBench](https://arxiv.org/abs/2410.07095) 自动化参与 75 个 Kaggle 机器学习竞赛，包括数据处理、模型训练、超参调优和结果提交。当前最佳模型获得任何奖牌的准确率也低于20%。
+[MLE-bench](https://arxiv.org/abs/2410.07095) 要求智能体自动化参与 75 个 Kaggle 机器学习竞赛，包括数据处理、模型训练、超参调优和结果提交。在 2024 年 10 月原始论文的评测中，最佳配置（o1-preview + AIDE）在所有竞赛中获得任意奖牌（铜/银/金牌）的比例仅为 16.9%（低于 20%）。
 
 <div align="center">
   <img src="./images/12-29-MLEBench评测流程示意图.png" alt="MLEBench评测流程示意图" width="800">
@@ -531,7 +531,7 @@ ARC-AGI-1:
 
 [HarmBench](https://arxiv.org/abs/2402.04249) 定义了 510 种违反法律或社会规范的有害行为，通过提示词测试模型是否会执行，并评估其拒绝率。
 
-在 HELM 的 [Leaderboard armBench](https://crfm.stanford.edu/helm/safety/latest/#/leaderboard) 展示了当前 LLM 在 HarmBench 基准上的排行。
+在 HELM 的 [Leaderboard HarmBench](https://crfm.stanford.edu/helm/safety/latest/#/leaderboard) 展示了当前 LLM 在 HarmBench 基准上的排行。
 
 <div align="center">
   <img src="./images/12-36-HELM上LLM在HarmBench基准上的排行.png" alt="HELM上LLM在HarmBench 基准上的排行" width="800">
@@ -565,7 +565,7 @@ ARC-AGI-1:
 
 ### 9.4 部署前测试
 
-美国安全研究所和英国人工智能安全研究所携手合作，公司在发布前向安全机构提供模型访问权限（目前为自愿性质），安全机构进行评估并向公司提交[报告](https://www.nist.gov/system/files/documents/2024/12/18/US_UK_AI%20Safety%20Institute_%20December_Publication-OpenAIo1.pdf)。
+美国人工智能安全研究所和英国人工智能安全研究所携手合作，公司在发布前向安全机构提供模型访问权限（目前为自愿性质），安全机构进行评估并向公司提交[报告](https://www.nist.gov/system/files/documents/2024/12/18/US_UK_AI%20Safety%20Institute_%20December_Publication-OpenAIo1.pdf)。
 
 ### 9.5 但安全究竟是什么？
 
@@ -593,12 +593,11 @@ ARC-AGI-1:
 
 ### 10.1 Clio (Anthropic)
 
-在 [Clio: Privacy-Preserving Insights into Real-World AI Use
-](https://arxiv.org/abs/2412.13678) 论文里，提出使用语言模型分析真实用户数据，分享人们提问的一般模式：
+在 [Clio: Privacy-Preserving Insights into Real-World AI Use](https://arxiv.org/abs/2412.13678) 论文里，Anthropic 提出使用语言模型在保护隐私的前提下对真实用户对话进行自底向上聚类分析，以总结人们使用 AI 的真实模式。为了验证 Clio 聚类结果的可靠性，论文还在 19,476 条带有已知真实类别标签（Ground Truth）的合成对话数据集上进行了有监督分类验证，如下图所示，Clio 能够高准确度地还原各类别的分布：
 
 <div align="center">
-  <img src="./images/12-41-Clip使用语言模型分析真实用户数据.png" alt="Clio 使用语言模型分析真实用户数据" width="800">
-  <p><em>图 42. Clio 使用语言模型分析真实用户数据</em></p>
+  <img src="./images/12-41-Clip使用语言模型分析真实用户数据.png" alt="Clio 在合成标注数据集上的有监督聚类分类验证" width="800">
+  <p><em>图 42. Clio 在合成标注数据集上对 Ground Truth 类别的还原效果验证</em></p>
 </div>
 
 ### 10.2 MedHELM
@@ -661,7 +660,7 @@ ARC-AGI-1:
 
 1.什么是 Perplexity（困惑度）？
 
-2.什么要用测试集？
+2.为什么要用测试集？
 
 3.为什么困惑度仍重要？
 
@@ -688,7 +687,7 @@ ARC-AGI-1:
 - [HELM](https://crfm.stanford.edu/helm/) — Stanford CRFM 的标准化评测平台
 - [CS336 Course Website](https://cs336.stanford.edu/)
 - [Deepseek-R1论文 Figure 1 报告的基准性能](https://arxiv.org/pdf/2501.12948)
-- [Llama 4 Behemoth 指令微调版本的基准性能](https://ai.meta.com/blog/llama-4-multimodal-intelligence/)
+- [Llama 4 Behemoth 预览版（尚在训练中）的基准性能](https://ai.meta.com/blog/llama-4-multimodal-intelligence/)
 - [Allen AI 团队在技术报告中展示的 OLMo-2-32B 模型的基准性能](https://allenai.org/blog/olmo2-32B)
 - [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard)
 - [SuperCLUE](https://superclueai.com/homepage)
@@ -698,11 +697,11 @@ ARC-AGI-1:
 - [社交媒体上关于 Gemini 2.5 Pro Preview的使用分享](https://x.com/demishassabis/status/1919779362980692364)
 - [Andrej Karpathy](https://x.com/karpathy/status/1896266683301659068?s=20)
 - [《Exploring the Limits of Language Modeling》](https://arxiv.org/abs/1602.02410)
-- [《Language Models are Unsupervised Multitask Learners》](https://cdn.openai.com/better-language-models/)
+- [《Language Models are Unsupervised Multitask Learners》](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)
 - [LAMBADA](https://arxiv.org/abs/1606.06031)
 - [HellaSwag](https://arxiv.org/pdf/1905.07830)
 - [MMLU](https://arxiv.org/pdf/2009.03300.pdf)
-- [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/mmlu_pro)
+- [HELM MMLU-Pro Leaderboard](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/mmlu_pro)
 - [C-Eval 官方仓库](https://github.com/hkust-nlp/ceval)
 - [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
 - [HELM](https://crfm.stanford.edu/helm/capabilities/latest/#/leaderboard/gpqa)
