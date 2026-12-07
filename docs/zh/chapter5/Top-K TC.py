@@ -100,8 +100,8 @@ class TC_MoE(nn.Module):
                 # 如果没有token被分配给当前专家，跳过
                 if mask.sum() == 0:
                     continue
-                # 应用专家前馈网络，只处理掩码标记的token
-                expert_output += expert(x * mask)
+                # 应用专家前馈网络，并对输出乘 mask 以消除线性层 bias 对未选中 token 的污染
+                expert_output += expert(x * mask) * mask
             # 将专家输出按权重加权后累加到总输出
             out += expert_output * expert_weight.unsqueeze(1)
 
