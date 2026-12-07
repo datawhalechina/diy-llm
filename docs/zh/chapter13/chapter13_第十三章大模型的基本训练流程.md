@@ -7,7 +7,7 @@
 在进入具体分析之前，我们先明确本章的关注重点。本章将围绕大语言模型的核心训练流程展开，主要包括：
 
 - 理解预训练（Pre-training）的范式：next‑token 预测、数据规模与 GPT‑3 的里程碑意义。
-- 掌握监督微调（SFT）的作用、数据格式（Alpaca / ChatML）以及高质量专家数据对模型行为的关键影响。
+- 掌握监督微调（SFT）的作用、数据格式（Alpaca / OpenAI Messages，配合 ChatML 等对话模板）以及高质量专家数据对模型行为的关键影响。
 - 学习 RLHF 的三阶段流程：SFT -> 奖励模型训练 -> PPO 强化学习微调，并理解 PPO 的核心机制（剪切、重要性采样、优势函数）。  
 - 掌握 DPO 算法的核心思想：将偏好优化转化为带权重的监督学习，了解 SimPO 与长度归一化等变体。
 
@@ -89,7 +89,7 @@
 
 ### 3.2 大模型的预训练的数据规模
 
-大模型的预训练数据来自公开网页、书籍、论文、代码和多语种语料，经过抽取、去重和清洗后，再用于训练分词器与模型。以 [Qwen3-8B](https://arxiv.org/abs/2505.09388) 为例，其预训练使用了约 36 T tokens；公开模型常见的数据规模从数 T 到数十 T tokens 不等，部分前沿模型宣称达到上百 T。总体趋势是参数量越大、使用的 token 数通常也越多，但二者并非简单的线性关系。
+大模型的预训练数据来自公开网页、书籍、论文、代码和多语种语料，经过抽取、去重和清洗后，再用于训练分词器与模型。以 [Qwen3](https://arxiv.org/abs/2505.09388) 系列（含 Qwen3-8B）为例，其预训练使用了约 36 T tokens；公开技术报告中的主流大模型预训练规模大多在数 T 到数十 T tokens（例如 Llama 4 Scout 约 40 T，Llama 4 Maverick 约 22 T）。总体上大模型常配合更大规模语料训练，但 token 数并不必然随参数量单调线性增加。
 
 大模型预训练的数据**基本包含人类的所有知识**，因此模型蕴含的知识是十分丰富的，但是模型现在只是一个**续写模型**，你给出一段文本，模型就会进行续写，因为它是通过不断预测下一个 token 来训练的。想要更好地利用模型的能力，还需要一个 SFT 的流程才能得到今天问答形式的大模型，可以处理各种任务。
 
@@ -101,11 +101,11 @@
 
 ### 3.3 GPT-3（Generative Pre-trained Transformer 3）
 
-[GPT-3](https://arxiv.org/abs/2005.14165)（Generative Pre-trained Transformer 3）是 OpenAI 于 2020 年 7 月发布的 **自回归语言模型**（论文发表于 NeurIPS 2020），它让“提示/上下文学习”进入主流视野，被视为大模型时代的里程碑。GPT-3 用 **1750 亿参数 + 自回归语言模型目标 + 少样本提示** 展示了：**不更新任何参数，只靠上下文中的少量示例，模型就能完成翻译、问答、算术等任务**，为后来的 InstructGPT、ChatGPT、GPT-4 铺平道路。
+[GPT-3](https://arxiv.org/abs/2005.14165)（Generative Pre-trained Transformer 3）是 OpenAI 于 2020 年 5 月随论文发布的 **自回归语言模型**（论文正式发表于 NeurIPS 2020），它让“提示/上下文学习”进入主流视野，被视为大模型时代的里程碑。GPT-3 用 **1750 亿参数 + 自回归语言模型目标 + 少样本提示** 展示了：**不更新任何参数，只靠上下文中的少量示例，模型就能完成翻译、问答、算术等任务**，为后来的 InstructGPT、ChatGPT、GPT-4 铺平道路。
 
 GPT-3 在骨子里就是一个 **“续写”模型**：它的训练目标只有 **“给定上文，预测下一个 token”**（自回归语言模型）。无论把提示写成问答、翻译、对话还是代码补全，它都当成 **“前面这段话还没完，我来续写”** 来处理。
 
-GPT-3 是一个 175B 参数的模型，在大约 570 GB 的过滤后文本上训练（语料池约 4000 亿 BPE token，实际训练采样 3000 亿 token）。它是当时参数量最大的稠密语言模型之一，这次规模跃升非常大胆。**规模定律第一次“肉眼可见”**：从 GPT-2 的 1.5B 跳到 175B，参数量约为原来的 117 倍，下游任务随之出现 **“涌现”**：只靠提示就能解决翻译、问答、算术、代码补全等任务。
+GPT-3 是一个 175B 参数的模型，其完整预训练语料池包含约 4990 亿 BPE token（其中过滤后的 Common Crawl 约 570 GB / 4100 亿 token，另有 WebText2、Books1、Books2 和 Wikipedia），实际训练按配比采样了 3000 亿 token。它是当时参数量最大的稠密语言模型之一，这次规模跃升非常大胆。**规模定律第一次“肉眼可见”**：从 GPT-2 的 1.5B 跳到 175B，参数量约为原来的 117 倍，下游任务随之出现 **“涌现”**：只靠提示就能解决翻译、问答、算术、代码补全等任务。
 
 | 任务 | 指标 | GPT-3 175B 的成绩 |
 |---|---|---|
@@ -175,9 +175,9 @@ SFT（Supervised Fine-Tuning）数据的核心是“给模型看**人写的标�
 
 ---
 
-**ChatML 格式（多轮对话）**
+**OpenAI Messages 格式（多轮对话）**
 
-把多轮对话按角色堆成数组，同样一行一条：
+把多轮对话按角色堆成数组，同样一行一条（在送入模型分词前，再通过 ChatML 等对话模板渲染为含 `<|im_start|>role\n...<|im_end|>` 特殊标记的序列）：
 
 ```json
 {
@@ -193,7 +193,7 @@ SFT（Supervised Fine-Tuning）数据的核心是“给模型看**人写的标�
 
 ShareGPT 是另一种常见的多轮格式，通常写成 `conversations` 数组，用 `from: "human"/"gpt"` 和 `value` 字段表示轮次；训练时同样只对模型回复（gpt/assistant）计算损失。
 
-SFT 数据就是“**问题 + 人类示范答案**”的配对，单轮用 Alpaca，多轮用 ChatML，格式简单，关键是答案要干净、安全、风格一致。
+SFT 数据就是“**问题 + 人类示范答案**”的配对，单轮常用 Alpaca，多轮常用 OpenAI Messages（配合 ChatML 等对话模板渲染）或 ShareGPT，格式简单，关键是答案要干净、安全、风格一致。
 
 ---
 
@@ -201,7 +201,7 @@ SFT 数据就是“**问题 + 人类示范答案**”的配对，单轮用 Alpac
 
 有许多论文都论证**高质量SFT数据**的重要性。SFT阶段和预训练阶段不同，预训练需要**庞大的数据**，数据越多越好，在这种思维惯性下，你可能会认为SFT数据也是越多越好，忽略了质量的重要性。数据量虽少，但能显著塑造模型行为。若要模仿专家演示，就必须拥有高质量的专家演示数据。
 
-许多论文都观察到这种现象。[MergeIT](https://arxiv.org/abs/2503.00034)（arXiv:2503.00034）从 Alpaca-52k 中通过主题聚类与 LLM 合并，得到约 6k 条更精炼的指令；在 Mistral-7B 和 LLaMA3-8B 上训练后，MergeIT-6k 在 AlpacaEval 上与 Alpaca-52k 全量训练对比取得 495 胜、22 平、288 负（不需要额外人工重标，也没有权重插值）。[From Quantity to Quality](https://arxiv.org/abs/2308.12032)（arXiv:2308.12032，NAACL 2024）则用自引导的 Instruction-Following Difficulty 指标，从 50k 数据中选出约 9k 条，在 5 个公开 benchmark 上持续优于原始 50k 全量训练的同款模型，且消融实验完整，代码与数据均已开源。
+许多论文都观察到这种现象。[MergeIT](https://arxiv.org/abs/2503.00034)（arXiv:2503.00034）从 Alpaca-52k 中通过主题聚类与 LLM 合并，得到约 6k 条更精炼的指令；在 Mistral-7B 和 LLaMA3-8B 上训练后，MergeIT-6k 在 AlpacaEval 上与 Alpaca-52k 全量训练对比取得 495 胜、22 平、288 负（不需要额外人工重标，也没有权重插值）。[From Quantity to Quality](https://arxiv.org/abs/2308.12032)（arXiv:2308.12032，NAACL 2024，亦称 Cherry LLM）则用自引导的 Instruction-Following Difficulty（IFD）指标，仅从 Alpaca-52k 中选出约 5%（约 2.6k 条）数据，就在 5 个公开指令评测集（Vicuna、Koala、WizardLM、Self-Instruct、LIMA）上持续优于全量 52k 训练的同款模型（在 WizardLM-70k 上亦仅需约 10% 数据），且消融实验完整，代码与数据均已开源。
 
 Muennighoff、李飞飞等人 2025 年发表的 [s1 论文](https://arxiv.org/abs/2501.19393) 提到：用 **1000 条**蒸馏自 Gemini-2.0-Flash-Thinking 的高质量推理样本（s1K）对 Qwen2.5-32B-Instruct 做 26 分钟监督微调（16×H100），再配合“预算强制”（budget forcing）解码策略，即可在 AIME24 上达到 56.7%，高于 OpenAI o1-preview 的 44.6%。按当时的 H100 云价粗略估算，训练成本约 50 美元（论文本身只报告了 26 分钟 × 16 卡，并未直接给出费用）。他们从 16 个数学/科学数据来源收集了 59,029 道题，经过**难度/多样性/质量三重过滤**并蒸馏 Gemini 思维链，最终 s1K 仅保留 1000 条。而且全程只是监督微调，**证明了 1k 高质量示范可以胜过几十 k 普通标注**，呼应“Less is More”趋势。高质量数据的概念非常复杂，需要谨慎论证其构建方法。最后值得注意的是，在当前阶段，即使少量数据也能显著改变模型行为模式。
 
@@ -209,7 +209,7 @@ Muennighoff、李飞飞等人 2025 年发表的 [s1 论文](https://arxiv.org/ab
 
 **核心原因**是机器学习模型的参数完全由**数据驱动**，“学什么”决定“会什么”。劣质数据（**错误标签、噪声、缺失、偏见**）不会被模型忘记，反而会被参数记忆，导致性能下降、泛化变差、鲁棒性不足。
 
-有一篇论文[《The Effects of Data Quality on Machine Learning Performance on Tabular Data》](https://arxiv.org/abs/2207.14529)（Buda 等，2022）系统研究了数据质量对经典机器学习的影响。
+有一篇论文[《The Effects of Data Quality on Machine Learning Performance on Tabular Data》](https://arxiv.org/abs/2207.14529)（Mohammed、Budach 等，2022）系统研究了数据质量对经典机器学习的影响。
 
 他们使用了 10 个公开表格数据集；污染实验主要在 4 个分类数据集（Credit、Contraceptive、Telco、COVID）上进行，覆盖 7 类算法（逻辑回归、MLP、决策树、GB、SVM、KNN、TabNet，其中 MLP 另设 1/5/10 三种规模）和 6 类污染机制：**Target Accuracy（标签错误）、Feature Accuracy（特征噪声）、Completeness（缺失值）、Uniqueness（重复样本）、Consistent Representation（取值不一致）、Class Balance（类别不平衡）**，并在 3 种场景（只污染训练集、只污染测试集、同时污染）下各重复 5 次；整篇论文在分类、回归、聚类三类任务上共进行了 **4,905 组实验**。
 
@@ -244,8 +244,8 @@ Muennighoff、李飞飞等人 2025 年发表的 [s1 论文](https://arxiv.org/ab
 大模型幻觉是指模型生成看似合理、实则错误或根本不存在的内容，并且自信地将其表述为事实。
 
 <div align="center">
-  <img src="./images/13-1-垄断采购示例.png" alt="13-1-垄断采购示例" width="800">
-  <p><em>图 1. 垄断采购示例</em></p>
+  <img src="./images/13-1-垄断采购示例.png" alt="13-1-买方垄断示例" width="800">
+  <p><em>图 1. 买方垄断示例</em></p>
 </div>
 
 左侧是关于经济学中买方垄断的引言，右侧回应则附有参考文献。假设我们微调模型使其以左侧为输入、右侧为输出，这个过程会同时引发两种效应：**其一是让模型建立“买方垄断”与特定引用的关联，这属于有效的知识学习；其二是形成条件反射机制，只要遇到复杂概念就自动在输出末尾添加引用。** 这就构成了双重作用机制：前者传授新知值得肯定，后者却可能诱导模型虚构内容。如果模型参数中本不存在买方垄断与Bivens和Mishel著作的关联，它**可能仅习得“遇到复杂输入就编造引用”的行为模式**。
@@ -301,7 +301,7 @@ John Schulman 更进一步指出，正是这种模型自身知识边界与监督
 
 首先是FLAN数据集，由谷歌团队构建。其本质是通过聚合自然语言处理任务中的多个训练数据集而成。仔细观察会发现其中包含各类任务：Natural Instructions v2（NIV2，含大量问答任务）、T0-SF、对抗性问答、主题分类等。这种构建方法的核心是将执行独立任务的现有NLP数据集整合成大型元数据集。
 
-最初的 FLAN 聚合了 62 个公开 NLP 数据集（MNLI、SQuAD、GSM8K、WikiSQL 等）；后续的 [FLAN Collection](https://arxiv.org/abs/2301.13688) 进一步整合 Muffin、NIV2、T0-SF、CoT 等扩展包，任务数扩展到 1,836 个。
+最初的 FLAN 聚合了 62 个公开 NLP 数据集（如 MNLI、SQuAD、TriviaQA、SST-2 等，涵盖 12 个任务簇）；后续的 [FLAN Collection](https://arxiv.org/abs/2301.13688) 进一步整合 Muffin、NIV2、T0-SF、CoT（包含 GSM8K 等思维链数据）等扩展包，任务数扩展到 1,836 个。
 
 **加工流程**
 
@@ -330,13 +330,13 @@ John Schulman 更进一步指出，正是这种模型自身知识边界与监督
 零人工重标、低预算验证“**Self-Instruct 即可解锁指令跟随能力**”。
 
 **原始来源**
-175 条**人工手写种子指令**（涵盖写作、问答、数学、代码等 8 类）。
+175 条**人工手写种子指令**（沿用 Self-Instruct 的 `seed_tasks.jsonl`，覆盖写作、问答、分类、代码等多样任务）。
 
 **加工流程**
 
 1. Self-Instruct 循环：
 
-每次随机选 8 条已有指令作为示例，送入 text-davinci-003，生成**新指令** + **对应输入（可选）** + **输出**
+每次随机选 3 条已有指令作为示例（原始 Self-Instruct 为 8 条，Alpaca 做了简化），送入 text-davinci-003，单次联合生成**新指令** + **对应输入（可选）** + **输出**
 
 2. 去重、长度截断、关键词过滤，得到 52k 样本。
 
@@ -352,7 +352,7 @@ John Schulman 更进一步指出，正是这种模型自身知识边界与监督
 
 **Vicuna：基于用户真实交互的蒸馏**
 
-伯克利团队开发的 **[Vicuna](https://arxiv.org/abs/2306.05685)** 采用了另一种思路：不再仅依赖种子指令，而是收集用户在线共享的真实提示（prompts），再用更强的模型（如 ChatGPT）为这些提示生成高质量回答，从而构建 SFT 数据集。这种以真实用户分布作为输入、以强模型输出作为监督信号的方法，很快成为开源社区迅速追赶闭源模型性能的主要手段之一。
+由 UC 伯克利等机构组成的 LMSYS 团队开发的 **[Vicuna](https://lmsys.org/blog/2023-03-30-vicuna/)** 采用了另一种思路：不再依赖种子指令合成，而是直接从 ShareGPT.com 收集约 7 万条用户在线共享的完整 ChatGPT 多轮对话记录，经清洗后构建 SFT 数据集（其自动评测基准见 [MT-Bench](https://arxiv.org/abs/2306.05685) 论文）。这种以真实用户交互分布作为输入、以强模型原始回复作为监督信号的方法，很快成为开源社区迅速追赶闭源模型性能的主要手段之一。
 
 **WizardLM 与 Tulu 3：越来越复杂的合成数据生成**
 
@@ -360,7 +360,7 @@ John Schulman 更进一步指出，正是这种模型自身知识边界与监督
 
 **工具使用与 Agent 型 SFT 数据（以 Nemotron 为例）**
 
-当前，SFT 的形态正在从“纯文本对话”转向**支持工具调用、待办列表、代码执行等多模态交互的智能体格式**。例如，NVIDIA 的 [Nemotron](https://arxiv.org/abs/2406.11704) 数据集中，很大一部分 SFT 样本不仅包含 `assistant` 的文本回复，还并行包含结构化的工具调用（tool_calls）。这种数据直接以监督学习的方式教会模型何时、如何调用外部工具，标志着 SFT 已从简单的“问答模仿”进化到了“行为克隆”的更高级阶段。
+当前，SFT 的形态正在从“纯文本对话”转向**支持工具调用、任务规划、代码执行等结构化交互的智能体格式**。例如，在 NVIDIA 开源的 Nemotron 后训练数据集（如 Nemotron Post-Training Dataset 系列，承接自 [Nemotron-4 340B](https://arxiv.org/abs/2406.11704) 的合成数据生成管线）中，大量智能体 SFT 样本不仅包含 `assistant` 的文本回复，还包含结构化的工具调用（`tool_calls`）及工具返回结果。这种数据直接以监督学习的方式教会模型何时、如何调用外部工具，标志着 SFT 已从简单的“问答模仿”进化到了“行为克隆”的更高级阶段。
 
 **整体趋势总结**
 
@@ -388,7 +388,7 @@ RLHF 的偏好数据通常通过对同一提示的多个模型输出进行**成�
 
 **标注员人口统计学偏见**
 
-标注员的背景会直接塑造模型的行为。Santurkar 等人（ICML 2023）的“[Whose Opinions Do Language Models Reflect?](https://arxiv.org/abs/2303.17548)”研究发现：基座模型的观点最接近低收入、温和派、新教或天主教群体；而 InstructGPT 系列模型明显不同，更接近自由派、高收入、高学历、无宗教信仰（或不属于佛教、穆斯林、印度教）的群体：这与 InstructGPT 论文中众包标注员以年轻、东南亚裔、白人大学学历为主的构成相吻合。此外，还存在“突现性错位”（emergent misalignment）现象：即使是训练数据中一个看似无害的偏好（如反复出现“我喜欢猫头鹰”的表述），也可能被模型悄然继承，并在完全无关的上下文中表现出对猫头鹰的偏好。
+标注员的背景会直接塑造模型的行为。Santurkar 等人（ICML 2023）的“[Whose Opinions Do Language Models Reflect?](https://arxiv.org/abs/2303.17548)”研究发现：基座模型的观点最接近低收入、温和派、新教或天主教群体；而 InstructGPT 系列模型明显不同，更接近自由派、高收入、高学历、无宗教信仰（或不属于佛教、穆斯林、印度教）的群体：这与 InstructGPT 论文中众包标注员以年轻、东南亚裔、白人大学学历为主的构成相吻合。此外，研究还发现了两类隐蔽的对齐风险：一类是“潜意识学习”（[subliminal learning](https://arxiv.org/abs/2507.14805)），让偏爱猫头鹰的教师模型仅生成纯数字序列并过滤掉所有与猫头鹰相关的词句后，用这些数字微调出的学生模型仍会表现出对猫头鹰的偏好；另一类是“突现性错位”（[emergent misalignment](https://arxiv.org/abs/2502.17424)），仅在编写不安全代码等窄任务上微调，也可能使模型在无关话题上出现广泛的不对齐行为。
 
 **专家与非专家标注员的关注点差异**
 
@@ -432,7 +432,7 @@ Santurkar、Durmus、Percy Liang、Hashimoto 等人的一篇论文就研究了�
 
 我们也可以借助模型来标注，用强模型（[GPT-4](https://arxiv.org/abs/2303.08774)/Claude）替代人类：一致性高、成本低、可无限放大，但是这将面临一些风险比如**自我偏好、长度膨胀、模型幻觉循环放大**。因为这样循环标注会放大最初标注的误差。
 
-这个训练好的奖励模型就此成为我们的奖励机制，目标是**让模型最大化这些奖励**。人工对这些输出进行排序或打分，形成偏好对。用这些偏好数据训练一个奖励模型 $r_\phi$，让它学会给“人更喜欢的答案”打更高分。人类评估输出比生成输出更容易，且可能更偏好AI生成结果，评价总是比生成难，如果我们去找人类专家去撰写长长的回答，那么**成本**实在太高了，这也是使用RLHF的原因之一。
+这个训练好的奖励模型就此成为我们的奖励机制，目标是**让模型最大化这些奖励**。人工对这些输出进行排序或打分，形成偏好对。用这些偏好数据训练一个奖励模型 $r_\phi$，让它学会给“人更喜欢的答案”打更高分。人类评估输出比生成输出更容易（即生成总是比评价难），如果我们去找人类专家去撰写长长的回答，那么**成本**实在太高了，这也是使用 RLHF 的原因之一。
 
 **RLHF的第三个阶段：强化学习微调（RL，Reinforcement Learning）**
 
@@ -462,10 +462,10 @@ PPO 通过以下方式解决这些问题：**1. 通过剪切的概率比值来�
 用**重要性采样（下面会介绍）** 把“旧数据”拿来练新策略：
 
 $$
-L^{\text{PG}}(\theta)=- \frac{\pi_\theta(a_t|s_t)}{\pi_{\text{old}}(a_t|s_t)}A_t
+L^{\text{CPI}}(\theta)=-\hat{\mathbb{E}}_t\left[\frac{\pi_\theta(a_t|s_t)}{\pi_{\text{old}}(a_t|s_t)}A_t\right]
 $$
 
-其中 $L^{\text{PG}}(\theta)$ 是原始策略梯度。
+其中 $L^{\text{CPI}}(\theta)$ 是引入重要性采样后的保守策略迭代替代损失（原始策略梯度损失不含概率比，形式为 $L^{\text{PG}}(\theta)=-\hat{\mathbb{E}}_t[\log\pi_\theta(a_t|s_t)A_t]$）。
 
 记概率比为
 
@@ -476,7 +476,7 @@ $$
 于是
 
 $$
-L^{\text{PG}}(\theta)=- r_t(\theta)A_t
+L^{\text{CPI}}(\theta)=-\hat{\mathbb{E}}_t\bigl[r_t(\theta)A_t\bigr]
 $$
 
 如果 $A_t>0$，就把 $r_t$ 往大了推；$A_t<0$ 就往小了推。
@@ -496,15 +496,15 @@ $$r_t(\theta) = \frac{\pi_{\text{new}}(\text{动作}|\text{状态})}{\pi_{\text{
 
 **优势函数**
 
-优势函数（Advantage Function）用来衡量一个动作在某个状态下，比起该状态的平均水准到底好多少。它的基本想法是 $Q(s,a)$ 表示在状态 $s$ 执行动作 $a$ 的价值， $V(s)$ 表示在状态 $s$ 下所有动作平均后的价值，那么二者的差值就是动作 $a$ 的“相对好坏程度”，**这意味着我可以在减去任意设定的基线值后重新定义奖励**，我们称之为优势函数。
+优势函数（Advantage Function）用来衡量一个动作在某个状态下，比起当前策略在该状态的期望水准到底好多少。它的基本想法是：$Q^\pi(s,a)$ 表示在状态 $s$ 执行动作 $a$ 后的期望回报，而 $V^\pi(s)=\mathbb{E}_{a\sim\pi(\cdot|s)}[Q^\pi(s,a)]$ 表示在状态 $s$ 下按当前策略采样的期望价值。二者之差就是动作 $a$ 的相对好坏程度；在策略梯度中，从动作价值或回报中减去只依赖状态的基线（此处特取当前策略的状态价值 $V^\pi(s)$，而非改变即时奖励定义）可以在不改变梯度期望的前提下显著降低方差，这一差值即称为优势函数。
 
 数学表达为：
 
 $$
-A(s,a) = Q(s,a) - V(s)
+A^\pi(s,a) = Q^\pi(s,a) - V^\pi(s)
 $$
 
-如果 $A(s,a) > 0$，表示动作 $a$ 比该状态的平均策略更好，应当提升它的概率；如果 $A(s,a) < 0$，表示动作 $a$ 比平均水平差，应减少它的概率；如果 $A(s,a) = 0$，表示动作 $a$ 和平均水准一样，没有特别优劣。
+如果 $A^\pi(s,a) > 0$，表示动作 $a$ 比该状态下当前策略的期望水准更好，应当提升它的概率；如果 $A^\pi(s,a) < 0$，表示动作 $a$ 低于期望水准，应减少它的概率；如果 $A^\pi(s,a) = 0$，表示动作 $a$ 与当前策略的期望水准持平，没有特别优劣。
 
 直接用 $Q$ 或者 $Return$ 进行策略梯度优化时，方差会很大，减去 $V(s)$ 后可以降低方差，但不改变期望，因此策略更新变得更稳定、更高效。在实际算法中，优势函数通常采用 GAE（**广义优势估计**）等方法去近似，用于 PPO、A2C、TRPO 等主流强化学习算法的策略更新。
 
@@ -519,18 +519,18 @@ $$
 **GAE 定义**
 
 $$
-A_t^{GAE} = \sum_{b=0}^{T-t-1} (\gamma\lambda)^b\delta_{t+b}^V
+A_t^{\text{GAE}} = \sum_{b=0}^{T-t} (\gamma\lambda)^b\delta_{t+b}^V \quad (t = 1, 2, \dots, T)
 $$
 
-其中 $T$ 为轨迹长度，$\gamma$ 为折扣因子，$\lambda\in[0,1]$ 控制偏差–方差权衡。GAE 在偏差–方差之间提供可调平衡。
+其中 $T$ 为轨迹长度（按 $t=1,\dots,T$ 编号，终止状态满足 $V(s_{T+1})=0$，与下文在 $t=T$ 处发放终局奖励的逐 token 记号保持一致；若采用 0 起始编号 $t=0,\dots,T-1$，则求和上限为 $T-t-1$），$\gamma$ 为折扣因子，$\lambda\in[0,1]$ 控制偏差–方差权衡。GAE 在偏差–方差之间提供可调平衡。
 
 我们回头看这个公式：
 
 $$
-L^{\text{PG}}(\theta)=- \frac{\pi_\theta(a_t|s_t)}{\pi_{\text{old}}(a_t|s_t)}A_t
+L^{\text{CPI}}(\theta)=-\hat{\mathbb{E}}_t\left[\frac{\pi_\theta(a_t|s_t)}{\pi_{\text{old}}(a_t|s_t)}A_t\right]
 $$
 
-可以发现原始的策略梯度是最大化期望回报，使用重要性采样进行优势的估计。
+可以看到，该替代损失的目标依然是最大化期望优势回报，但通过重要性采样比率 $\frac{\pi_\theta}{\pi_{\text{old}}}$ 修正了新旧策略之间的分布偏移（注意：重要性采样用于纠正旧策略采样带来的分布差异，而不是用于估计优势 $A_t$；优势由价值网络与 GAE 估计），从而能够复用旧策略采集的样本来优化新策略。
 
 ---
 
@@ -572,7 +572,7 @@ $$
 系数典型值：$\varepsilon=0.2,c_2=0.01$。原始 PPO 论文取 $c_1=1$；大模型 RLHF 的不同实现常在 $0.1\sim1$ 之间调整价值损失系数 $c_1$。
 
 $$
-\boxed{L^{\text{PPO}}=-\min\Bigl(r_tA_t,\text{clip}(r_t,1-\varepsilon,1+\varepsilon)A_t\Bigr)+\text{(value + entropy)}}
+\boxed{L^{\text{PPO}}=-\min\Bigl(r_tA_t,\text{clip}(r_t,1-\varepsilon,1+\varepsilon)A_t\Bigr)+c_1 L^{\text{VF}} - c_2 H(\pi)}
 $$
 
 **左边是概率的剪切防止步幅对模型的影响过大，右边是“辅助配角”**。它能够抑制单步太大变化，避免强化学习难以收敛。
@@ -623,9 +623,9 @@ PPO 在大模型训练中通常作为 **RLHF（基于人类反馈的强化学习
 
 与标准强化学习不同，大模型中每个 token 并没有即时奖励，只有最终回复的总分。因此需要**为每个 token 分配优势**，常用两种方式：
 
-一是**按 token 级别分配**：将最终奖励 $R$ 作为最后一个 token 的优势，其余 token 优势为 0；或者将 $R$ 均匀/指数衰减地分配给所有 token。
+一是**序列级优势广播（简化/无 Critic 做法）**：将整句最终奖励 $R$ 减去基线后作为序列级优势 $A = R - b$，广播给回复中的每个 token（或结合折扣因子 $\gamma^{T-t}$ 向前衰减传递回报）；注意不能把最终奖励直接当作仅最后一个 token 的**优势**而令其余 token 优势为 0，否则前面所有 token 的策略梯度都将归零。
 
-二是**使用 GAE（广义优势估计）**：如果引入了 token 级别的奖励（如 KL 惩罚项），则可以计算每个 token 的即时奖励，再用 GAE 估计优势。
+二是**结合逐 token 即时奖励与 GAE（广义优势估计）**：只在最后一个 token 处发放奖励模型得分（结合逐 token 的 KL 惩罚构成即时奖励 $r_t$），再通过价值网络 $V(s_t)$ 自举与 GAE 将终局奖励向前回传，使序列中的每个 token 都获得非零优势 $A_t$。
 
 实际实现中常见两种做法：一种是把整句奖励 $R$ 只作为最后一个 token 的奖励，再用 $\gamma=1$ 的 GAE 把奖励回传给前面的 token；另一种更直接，**为每个 token 赋予相同的优势**（等于整句奖励减去基线），再配合 **KL 惩罚** 逐 token 细化。前一种做法如果只看单步的即时奖励，会显得“只有最后一个 token 有信号”，但经过 GAE 回传后，前面的 token 同样会获得非零优势。
 
@@ -709,10 +709,10 @@ $$
 
 <div align="center">
   <img src="./images/13-3-DPO和PPO.png" alt="13-3-DPO和PPO.png" width="800">
-  <p><em>图 3. DPO和PPO</em></p>
+  <p><em>图 3. AlpacaFarm 评测中 DPO 与 PPO 等方法的胜率对比（来源：Dubois et al., 2023，Table 2）</em></p>
 </div>
 
-**从上图中可以看出，DPO 的流程没有那么繁琐，性能却与 PPO 相当。**
+**从上表的模拟评测胜率可以看出，尽管 DPO 的训练流程远比 PPO 简化，但其模拟胜率（46.8%）与 PPO（46.8%）相当（注：表中未给出 DPO 的人工评估胜率）。**
 
 **不用额外训练一个奖励模型，也不用复杂的强化学习循环；只要把人类偏好直接写进一条“比较式”监督损失，就能让语言模型学会好答案多生成、差答案少生成。** 换句话说，DPO 把原来“先训练奖励模型、再用 PPO 最大化奖励”的两段式流程，压缩成“一条最大似然损失”的单段式流程，从而把**强化学习问题变成了监督学习问题**。
 
@@ -775,9 +775,9 @@ $$
 
 **Step 4：训练流程**
 
-**数据准备**：收集 prompt 和对应的生成输出对 $(y_1, y_2)$，以及人类或小模型标注的偏好 $(y_\text{preferred} \succ y_\text{less-preferred})$。
+**数据准备**：收集 prompt 和对应的生成输出对 $(y_1, y_2)$，以及人类、强模型或奖励模型标注的偏好 $(y_\text{preferred} \succ y_\text{less-preferred})$。
 
-**概率计算**：将每个输出输入大模型，计算生成概率 $\pi_\theta(y|x)$，可以把各 token 的对数概率累加得到序列概率。
+**对数概率计算**：将每个输出输入策略模型与参考模型，把各 token 的对数概率累加得到序列的对数概率 $\log \pi_\theta(y|x) = \sum_{t=1}^{|y|} \log \pi_\theta(y_t \mid x, y_{<t})$（及对应的 $\log \pi_{\text{ref}}(y|x)$），直接代入 DPO 损失即可避免连乘概率导致的数值下溢。
 
 **计算损失**：使用 DPO 损失函数 $\mathcal{L}_\text{DPO}$，通过反向传播直接优化大模型参数。
 
@@ -801,7 +801,7 @@ $$
 \mathcal{L}_{\text{SimPO}}(\pi_\theta) = -\mathbb{E}\left[\log\sigma\left(\frac{\beta}{|y_w|}\log\pi_\theta(y_w \mid x) - \frac{\beta}{|y_l|}\log\pi_\theta(y_l \mid x) - \gamma\right)\right]
 $$
 
-$\beta$ 是温度/缩放系数，用于控制概率比的敏感度；$\gamma$ 是用于引入固定 margin 的超参数，确保“好”回答的平均对数概率比“差”回答至少高 $\gamma$。$|y_w|$ 和 $|y_l|$ 分别表示“好”回答和“差”回答的长度（以 token 为单位）。
+$\beta$ 是奖励缩放系数，用于控制隐式奖励 $r_{\text{SimPO}}(x,y)=\frac{\beta}{|y|}\log\pi_\theta(y\mid x)$ 的尺度；$\gamma > 0$ 是目标奖励边距（target reward margin）超参数，用于在损失中促使“好”回答的隐式奖励比“差”回答高出至少 $\gamma$（等价于平均对数概率差的目标边距为 $\gamma/\beta$）。$|y_w|$ 和 $|y_l|$ 分别表示“好”回答和“差”回答的长度（以 token 为单位）。
 
 ---
 
@@ -865,12 +865,13 @@ $$
 - [OpenAssistant Conversations — Democratizing Large Language Model Alignment（OASST1）](https://arxiv.org/abs/2304.07327)
 - [Stanford Alpaca: An Instruction-following LLaMA Model](https://crfm.stanford.edu/2023/03/13/alpaca.html)
 - [Self-Instruct: Aligning Language Models with Self-Generated Instructions](https://arxiv.org/abs/2212.10560)
-- [Vicuna: An Open-Source Chatbot Impressing GPT-4 with 90%* ChatGPT Quality](https://arxiv.org/abs/2306.05685)
+- [Vicuna: An Open-Source Chatbot Impressing GPT-4 with 90%* ChatGPT Quality（LMSYS Blog）](https://lmsys.org/blog/2023-03-30-vicuna/)
+- [Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena](https://arxiv.org/abs/2306.05685)
 - [WizardLM: Empowering Large Language Models to Follow Complex Instructions](https://arxiv.org/abs/2304.12244)
 - [Tülu 3: Pushing Frontiers in Open Language Model Post-Training](https://arxiv.org/abs/2411.15124)
 - [Nemotron-4 340B Technical Report](https://arxiv.org/abs/2406.11704)
 - [WildChat: 1M ChatGPT Interaction Logs in the Wild](https://arxiv.org/abs/2405.01470)
-- [MergeIT: Merging Multiple Instruction Tuning Datasets into One](https://arxiv.org/abs/2503.00034)
+- [MergeIT: From Selection to Merging for Efficient Instruction Tuning](https://arxiv.org/abs/2503.00034)
 - [From Quantity to Quality: Boosting LLM Performance with Self-Guided Data Selection for Instruction Tuning](https://arxiv.org/abs/2308.12032)
 - [s1: Simple Test-Time Scaling](https://arxiv.org/abs/2501.19393)
 - [The Effects of Data Quality on Machine Learning Performance on Tabular Data](https://arxiv.org/abs/2207.14529)
@@ -878,11 +879,14 @@ $$
 - [Training Language Models to Follow Instructions with Human Feedback（InstructGPT）](https://arxiv.org/abs/2203.02155)
 - [Training a Helpful and Harmless Assistant with Reinforcement Learning from Human Feedback（HH-RLHF）](https://arxiv.org/abs/2204.05862)
 - [Whose Opinions Do Language Models Reflect?](https://arxiv.org/abs/2303.17548)
+- [Subliminal Learning: Language models transmit behavioral traits via hidden signals in data](https://arxiv.org/abs/2507.14805)
+- [Emergent Misalignment: Narrow finetuning can produce broadly misaligned LLMs](https://arxiv.org/abs/2502.17424)
 - [Zephyr: Direct Distillation of LM Alignment](https://arxiv.org/abs/2310.16944)
 - [UltraFeedback: Boosting Language Models with High-quality Feedback](https://arxiv.org/abs/2310.01377)
 - [Proximal Policy Optimization Algorithms（PPO）](https://arxiv.org/abs/1707.06347)
 - [Trust Region Policy Optimization（TRPO）](https://arxiv.org/abs/1502.05477)
 - [High-Dimensional Continuous Control Using Generalized Advantage Estimation（GAE）](https://arxiv.org/abs/1506.02438)
 - [Direct Preference Optimization: Your Language Model is Secretly a Reward Model（DPO）](https://arxiv.org/abs/2305.18290)
+- [AlpacaFarm: A Simulation Framework for Methods that Learn from Human Feedback](https://arxiv.org/abs/2305.14387)
 - [SimPO: Simple Preference Optimization with a Reference-Free Reward](https://arxiv.org/abs/2405.14734)
 - [Is DPO Superior to PPO for LLM Alignment? A Comprehensive Study](https://arxiv.org/abs/2404.10719)
