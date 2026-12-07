@@ -110,9 +110,9 @@ def mask_email(text: str) -> str:
 
 # 中确定性规则（基于关键词上下文）
 def mask_address(text: str) -> str:
-    """通过“居住于”等关键词引导的地址匹配"""
+    """通过“居住于”等关键词引导的地址匹配（兼容 NER 已替换的 [PLACE] 并合并残余地址）"""
     return re.sub(
-        r'(居住于|现居住于|现居于|地址)([\u4e00-\u9fa5A-Za-z0-9]+)',
+        r'(居住于|现居住于|现居于|地址)(?:\[PLACE\]|[\u4e00-\u9fa5A-Za-z0-9])+',
         r'\1[PLACE]',
         text
     )
@@ -162,7 +162,7 @@ def build_pipeline():
 
 if __name__ == "__main__":
     # 测试用例：包含人名、邮箱、电话、地名及详细地址
-    test_text = "小明的邮箱是test@gmail.com，电话是13312311111，现在居住于重庆两江新区的xxx小区。"
+    test_text = "小明的邮箱是test111@gmail.com，电话是13312311111，现在居住于重庆两江新区的xxx小区。"
     
     ds_pipeline = build_pipeline()
 
