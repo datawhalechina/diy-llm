@@ -630,8 +630,8 @@ torch::Tensor gelu(torch::Tensor x) {
 Python 端通过 `torch.utils.cpp_extension.load_inline` 即时编译并绑定：
 
 ```python
-# 排错期可开启同步模式让异步 CUDA 报错精确暴露（正式测速请关闭）
-os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
+# 排错期需在 import torch / 初始化 CUDA 之前开启同步模式，正式测速请保持关闭：
+# os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 
 module = load_inline(
     cuda_sources=[open("gelu.cu").read()],
@@ -654,11 +654,10 @@ cuda_gelu = getattr(module, "gelu")
 # 写 f(i)，CUDA 内核计算 f(i) 对所有 i
 
 import os
+# 排错期可取消下行注释（须在 import torch / 初始化 CUDA 之前设置；正式测速请关闭）
+# os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 import torch
 from torch.utils.cpp_extension import load_inline
-
-# 设置调试模式，这样如果出现错误，CUDA 会告诉你出了什么问题。
-os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 
 
 def create_cuda_gelu():
