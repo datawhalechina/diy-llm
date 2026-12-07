@@ -61,23 +61,24 @@ BERT的预训练并非简单地“堆数据量”，而是有明确的数据结�
   Common Crawl爬取整个互联网的网页，为语言模型提供海量原始文本。虽然覆盖面广，但其中存在大量噪声。
 
 - **GPT‑3 的质量控制策略**
-  为了从庞大的网络抓取数据中提取高价值语料，OpenAI对原始文本进行了系统的**数据清理与预处理**：
+  为了从庞大的Common Crawl数据中提取高价值语料，OpenAI采用了三步处理流程：
 
-  - **去重**：删除重复内容，避免模型过度记忆单一文本。
-  - **去HTML标签**：剔除网页标记、广告脚本等非文本信息。
-  - **清理非文本内容**：移除乱码、低质量文本或非自然语言数据。
+  - **基于分类器的质量过滤**：以WebText等高质量语料为正例、原始Common Crawl为负例训练逻辑回归分类器，并基于打分按Pareto分布概率重采样，从原始抓取数据中筛选高质量文档。
+  - **模糊去重**：在文档级使用MinHashLSH（Spark实现）进行数据集内及跨数据集模糊去重，避免模型过度记忆重复内容并减少测试集污染。
+  - **混入精选高质量语料**：补充WebText2、Books1、Books2和英文维基百科，构成最终训练混合语料。
 
 > 这一处理策略在**保持海量数据规模**的同时有效提升了语料质量，减少了噪声对模型训练的干扰，为GPT‑3的高性能和强泛化能力奠定了基础。
 
-- **The Pile开源多样化语料集**
-  EleutherAI社区提出The Pile，进一步增强训练数据的多样性：
-
-  - 数据覆盖22个高质量领域，包括ArXiv科研论文、GitHub代码、StackExchange问答、技术邮件数据等。
-  - 这种做法不仅保留了网络文本的规模优势，还补充了学术、专业和对话文本，从而提高模型对不同任务和领域的适应能力。
-
 > GPT-3的经验表明单纯追求数据规模不足以训练高性能模型，数据的**质量控制和多样性覆盖**同样关键，这也是现代 LLM 数据策略设计的重要启示。
 
-4. **近期大语言模型训练数据来源**
+4. **The Pile 开源多样化语料集**
+
+在GPT-3发布后，EleutherAI社区于2020年底开源了**The Pile**（约825 GiB），为开源社区提供与GPT-3训练语料多样性相媲美的预训练数据集：
+
+- 数据由22个高质量子语料组成，涵盖ArXiv科研论文、GitHub代码、StackExchange问答、技术邮件等多元领域。
+- 这种做法不仅保留了网络文本的规模优势，还系统补充了学术、专业和对话文本，显著提升了开源模型（如GPT-Neo/GPT-J/Pythia）对不同任务和领域的适应能力。
+
+5. **近期大语言模型训练数据来源**
   - **OLMo 2训练数据**
 
 <div align="center">
@@ -115,16 +116,18 @@ BERT的预训练并非简单地“堆数据量”，而是有明确的数据结�
   <p><em>图 4. 后期训练数据来源</em></p>
 </div>
 
-该阶段的目标是提升OLMo 2在真实交互场景中的表现，重点包括指令遵循能力、人类偏好对齐能力，以及在数学推理等高可靠性任务上的稳定性与正确性，其采用了**Tülu 3框架**下的多策略对齐训练流程：首先通过SFT（监督微调），使用基于PersonaHub方法生成的规模化合成指令数据约86.6万条，并混合WildChat等真实对话数据，使模型学会规范响应各类指令；随后采用DPO（直接偏好优化），从20个不同模型家族中采样候选回答，并由GPT-4o进行偏好评估，构建UltraFeedback偏好数据集，以对齐模型输出与人类偏好；最后引入RLVR（基于可验证奖励的强化学习），在数学等具有客观正确答案的任务上，使用GSM8K、MATH等数据集进行强化训练，从而显著提升模型推理结果的可靠性。
+该阶段的目标是提升OLMo 2在真实交互场景中的表现，重点包括指令遵循能力、人类偏好对齐能力，以及在数学推理等高可靠性任务上的稳定性与正确性，其采用了**Tülu 3框架**下的多策略对齐训练流程：首先通过SFT（监督微调），在OLMo 2 7B/13B中使用约93.9万条（939,344；1B/32B采用进一步过滤后的约86.6万条版本）指令微调混合数据，其中约28.5万条是基于PersonaHub方法合成的数学、代码与指令遵循数据，其余来自WildChat、FLAN v2、Aya、Evol CodeAlpaca等公开数据集；随后采用DPO（直接偏好优化），从涵盖多个模型家族的二十余个不同规模模型池以及OLMo 2自身SFT模型中采样候选回答，借鉴UltraFeedback流程由GPT-4o进行偏好打分，构建OLMo 2专属偏好数据集（UltraFeedback本身仅作为提示来源之一），以对齐模型输出与人类偏好；最后引入RLVR（基于可验证奖励的强化学习），在数学等具有客观正确答案的任务上，使用GSM8K、MATH等数据集进行强化训练，从而显著提升模型推理结果的可靠性。
 
 - **Qwen3训练数据集**
 
-**1)预训练阶段**
+Qwen3 预训练语料**总规模达到约36万亿tokens**（几乎是Qwen2.5的两倍），覆盖**119种语言和方言**，整个预训练分为三个阶段：
 
-在这一阶段，Qwen3大规模预训练语料主要以通用网页文本和多语种内容为主，总规模达到约**36万亿tokens**几乎是Qwen2.5的两倍，覆盖了**119种语言和方言**。
+**1)通用预训练阶段（Stage 1）**
+
+在第一阶段，模型在**超过30万亿tokens**的通用网页文本与多语种语料上以4,096上下文长度进行训练。
 为了构建高质量且多样的基础语料集，团队不仅收集了互联网文本，还从大量PDF类文档中提取结构化文本。提取过程使用了微调以后的**Qwen2.5‑VL**这类视觉‑语言模型来识别PDF内嵌文字，再通过 Qwen2.5基础模型进行清洗与质量提升，从而获得高质量的训练`tokens`。此阶段的核心目标是让模型建立**坚实的通用语言能力和世界知识基础**。
 
-**2)中期训练阶段**
+**2)推理强化阶段（Stage 2）**
 
 第二阶段的重点转向**高质量知识密集型内容**，显著提高科学、技术、工程、数学(STEM)、逻辑推理、编程等数据的占比。
 在这个阶段，除了引入精选真实语料外，还利用**特定领域专家模型**合成训练数据：
@@ -132,18 +135,16 @@ BERT的预训练并非简单地“堆数据量”，而是有明确的数据结�
   - 使用`Qwen2.5‑Math`生成数学问题及解析语料；
   - 使用`Qwen2.5‑Coder`生成代码示例和程序语料；
   - 还可能生成诸如教科书式文本、问答对等丰富内容。
-    第二阶段额外补充了约5万亿高质量tokens，以增强模型的专业推理和问题解决能力。
 
-**3)后训练阶段**
+第二阶段额外补充了约**5万亿**高质量tokens，以增强模型的专业推理和问题解决能力。
 
-在Qwen-3的最后训练阶段，模型的重点是**处理长文本的能力**。为了让模型能理解更长的文档、对话或复杂内容，训练时使用了大量**长上下文语料**，并将模型的最大上下文长度从4,096 tokens扩展到了32,768tokens。
-为了获得足够的训练样本，其中一部分文本是由大模型生成的`合成数据`Qwen-3还在这个阶段做了**指令微调和对齐操作**：
+**3)长上下文预训练阶段（Stage 3）**
 
-- 使用合成数据训练模型如何理解和执行指令；
-- 教模型进行多步推理，并对齐人类偏好。
+在Qwen3预训练的第三阶段，模型的重点是**扩展长文本处理能力**。训练使用了数千亿高质量**长上下文语料**（结合RoPE基频调整等技术），将模型的上下文长度从4,096 tokens扩展到了32,768 tokens。
 
-**总结：**
-Qwen-3的后训练结合了真实数据和合成数据：真实数据奠定基础，合成数据高效增强模型在长文本理解和指令执行上的能力，让模型在处理超长内容时更稳、更智能。
+**4)后训练阶段**
+
+预训练完成后，Qwen3采用独立的**四阶段后训练流程**（长思维链冷启动 → 推理强化学习 → 思考模式融合 → 通用强化学习），结合真实与合成数据完成指令遵循、多步推理及人类偏好对齐。
 
 **合成数据已成为加速模型训练、增强对稀缺与长尾场景泛化能力的重要手段。** 其作用可类比于学生的练习题：题目由教师或专家系统精心设计，虽不完全等同于真实考试情境，但能够在可控、安全的环境中系统性地训练逻辑推理能力与问题解决技能。近年来，大语言模型（LLMs）的训练范式呈现出清晰的数据功能分工：
 
@@ -375,7 +376,7 @@ CCNet通过语言模型困惑度对文本质量进行自动评估，利用低困
   - 这种差异主要与训练语言模型时的维基百科语料量有关，而不是高质量内容不足。
 
 因此，对多语言语料库，**需要为每种语言设置不同的困惑度阈值**
-阈值选择可以采用分位数策略，例如将语料库按困惑度平均分为三部分，仅保留中间部分，以兼顾文本质量和覆盖度。
+阈值选择可以采用分位数策略：CCNet 为每种语言计算困惑度三分位点，将语料库等分为 `head`（困惑度最低、最接近维基百科）、`middle` 和 `tail` 三个桶，且不直接按语言模型分数删除文本，而是交由下游按质量与规模需求自行选用（若需优先保证质量，应优先保留 `head` 或 `head + middle`，而非仅保留中间部分）。
 
 <div align="center">
   <img src="./images/11-5-CCNet工作原理.png" alt="CCNet工作原理" width="800">
@@ -411,8 +412,8 @@ class AutoPerplexityFilter:
         核心数学计算：自动计算一段文本的困惑度(PPL)。
         公式：PPL = exp(Cross-Entropy-Loss)
         """
-        # 将文本编码并转换为PyTorch张量
-        inputs = self.tokenizer(text, return_tensors="pt")
+        # 将文本编码并转换为PyTorch张量；显式截断至 1024 个 token（distilgpt2 最大位置长度），避免长网页越界报错
+        inputs = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
 
         # 如果文本太短（Token数量少于或等于1），模型无法计算预测概率，返回最大困惑度
         if inputs['input_ids'].size(1) <= 1:
@@ -428,28 +429,30 @@ class AutoPerplexityFilter:
             ppl = torch.exp(loss).item()
         return ppl
 
-    def calibrate(self, lang: str, sample_texts: List[str]):
+    def calibrate(self, lang: str, candidate_web_texts: List[str]):
         """
-        CCNet核心校准：设定该语种的动态阈值。
-        即便模型对某种语言天然不熟悉（导致PPL普遍偏高），
-        通过分位数方法（Quantiles），我们依然能挑出该语种中“相对较好”的部分。
+        CCNet核心校准：在代表性候选网页语料上计算该语种的三分位动态阈值。
+        注意：在真实 CCNet 流程中，干净的维基百科用于“训练”各语种的参考语言模型（KenLM，
+        此处用预训练 distilgpt2 代替演示），而 33.33% / 66.66% 三分位阈值必须在
+        待筛选的候选网页语料（混合高质量、普通与噪声文本）上统计，不能在干净维基百科上取三分位
+        （否则会把 1/3 的干净参考文本误判为噪声）。
         """
-        print(f"正在进行 [{lang}] 语种校准...")
-        # 计算该语种样本集中每一条文本的 PPL
-        scores = [self.calculate_score(t) for t in sample_texts]
+        print(f"正在进行 [{lang}] 语种候选语料分位校准...")
+        # 计算该语种候选网页样本集中每一条文本的 PPL
+        scores = [self.calculate_score(t) for t in candidate_web_texts]
 
-        # 将样本按PPL从小到大排序，并取出33%和66%处的值
-        # t1 (33.33%): 优质界限，低于此值的属于该语种中最像自然语言的部分
+        # 将候选网页样本按PPL从小到大排序，取出 33.33% 和 66.66% 三分位点，对应 head / middle / tail
+        # t1 (33.33%): head 桶上界，低于此值的属于候选语料中最接近参考分布的高质量部分
         t1 = np.percentile(scores, 33.33)
-        # t2 (66.66%): 噪声界限，高于此值的通常被认为是格式混乱或乱码
+        # t2 (66.66%): middle 桶上界，高于此值的落入 tail 桶（常见于广告、乱码或低质量网页）
         t2 = np.percentile(scores, 66.66)
 
         self.thresholds[lang] = (t1, t2)
-        print(f"[{lang}] 校准完成 -> 优质界限: {t1:.2f}, 噪声界限: {t2:.2f}")
+        print(f"[{lang}] 校准完成 -> head/middle 界限 t1: {t1:.2f}, middle/tail 界限 t2: {t2:.2f}")
 
     def filter_text(self, lang: str, text: str) -> str:
         """
-        执行分类：根据计算出的PPL与校准阈值进行比对。
+        执行分桶分类：根据计算出的PPL与候选语料三分位阈值进行比对。
         """
         score = self.calculate_score(text)
 
@@ -459,39 +462,48 @@ class AutoPerplexityFilter:
 
         t1, t2 = self.thresholds[lang]
 
-        # 分类逻辑
+        # 分类逻辑（对应 CCNet 的 head / middle / tail 三桶）
         if score <= t1:
-            return f"PPL={score:.1f} -> [优质] (符合模型分布的精华语料)"
+            return f"PPL={score:.1f} -> [head / 优质] (困惑度最低三分之一，符合参考分布的精华语料)"
         elif score <= t2:
-            return f"PPL={score:.1f} -> [中等] (一般的自然语言)"
+            return f"PPL={score:.1f} -> [middle / 中等] (中间三分之一，一般自然语言)"
         else:
-            return f"PPL={score:.1f} -> [噪声] (乱码、广告或非典型文本)"
+            return f"PPL={score:.1f} -> [tail / 噪声] (困惑度最高三分之一，可能含乱码或广告)"
 
 
 # 模拟CCNet运行流水线
-# 提供“黄金参考数据”（通常采样自维基百科），这些数据用于告诉模型：在这个语言里，什么样的文本是“正常”的。
-zh_reference = [
+# 构造代表性的“候选网页语料样本”（混合高质量百科文本、普通口语/博客文本与明显广告/乱码文本）
+# 用于估计该语种网页分布的三分位点 (head / middle / tail)
+zh_web_candidates = [
     "人工智能是计算机科学的一个分支，旨在模拟人类智能。",
-    "今天北京的天气非常晴朗，适合户外运动。",
     "深度学习模型需要大量的高质量标注数据进行训练。",
     "故宫是中国古代宫廷建筑的精华，每年吸引大量游客。",
-    "Python 是一种广泛应用于数据分析和机器学习的编程语言。"
+    "周末去公园逛了一圈，顺便买杯奶茶晒太阳挺舒服的。",
+    "这个教程讲得还行吧，就是有些步骤稍微有点跳。",
+    "大家觉得今年夏天会不会比去年更热啊，空调都开上了。",
+    "点击领取VIP优惠券!!! 888元现金限时秒杀###www.spam.xyz",
+    "@@@123456 乱码$$$测试 %%% 无意义拼接文本 999",
+    "asdfg qwerty 111 222 ??? 广告弹窗 立即下载!!!"
 ]
 
-en_reference = [
+en_web_candidates = [
     "Machine learning is the study of computer algorithms that improve automatically.",
     "The capital of France is Paris, known for its iconic Eiffel Tower.",
-    "Quantum computing is a type of computation that harnesses collective properties.",
-    "Healthy eating and regular exercise are key to a long life.",
-    "Open-source software allows anyone to inspect, modify, and enhance the code."
+    "Open-source software allows anyone to inspect, modify, and enhance the code.",
+    "Honestly I tried cooking pasta yesterday and kinda forgot the salt lol.",
+    "Just checked the weather app, looks like rain all weekend again.",
+    "Anyone know a decent coffee shop near the downtown station?",
+    "BUY CHEAP WATCHES NOW!!! CLICK HERE $$$ FREE PRIZE 9999!!!",
+    "zxqvbnm plokijuhy 12345 ### $$$ %%% random noise string",
+    "http://spam.example.com/click?id=99999 win free gift card today!!!"
 ]
 
-# 初始化自动过滤器，此时会下载\加载模型，可能需要几分钟（视网速而定）
+# 初始化自动过滤器，此时会下载/加载模型，可能需要几分钟（视网速而定）
 cleaner = AutoPerplexityFilter()
 
-# 校准阈值CCNet的精华所在：“因地制宜”
-cleaner.calibrate("zh", zh_reference)
-cleaner.calibrate("en", en_reference)
+# 在候选网页语料上校准分位阈值（真实 CCNet 先用维基百科训练各语种 KenLM，再在 Common Crawl 上算三分位）
+cleaner.calibrate("zh", zh_web_candidates)
+cleaner.calibrate("en", en_web_candidates)
 
 # 测试实际抓取的网页数据
 print("\n" + "=" * 60)
@@ -575,49 +587,66 @@ FastText是一种文本线性分类器，通过对文本进行嵌入和降维，
 举例假设我们只准备**8个桶（0~7）**，用简单哈希映射：
 
 ```python
+import zlib
+
 n_grams = ["I like", "like AI", "I", "like", "AI"]
-num_bins = 8 
-hashed = [hash(g) % num_bins for g in n_grams]
-print(hashed)  # 可能输出：[3, 1, 4, 2, 7]
+num_bins = 8
+# 使用确定性 CRC32 哈希（避免 Python 内置 hash() 跨进程随机化）
+hashed = [zlib.crc32(g.encode("utf-8")) % num_bins for g in n_grams]
+print(hashed)  # 输出：[4, 0, 1, 3, 7]
 ```
 
 > 即便不同n-gram即单个token或者连续几个token组成的特征向量映射到同一个桶，也不会影响整体模型学习。
 
 **FastText的关键功能函数**
 ```python
+import zlib
+
+PAD_IDX = 0  # 0 严格保留给 PAD，真实哈希桶映射到 1..num_buckets，避免与 0 号桶冲突
+
+
+def deterministic_hash(text: str) -> int:
+    """使用确定性 CRC32 哈希，避免 Python 内置 hash() 跨进程随机化导致模型失效。"""
+    return zlib.crc32(text.encode("utf-8"))
+
+
 # 词袋n-gram获取函数
 def get_ngrams(tokens, n):
     """
-    生成n-gram词组，这是FastText捕捉词序的关键。
+    生成n-gram词组，这是FastText捕捉局部词序的关键。
     """
     ngrams = []
     for i in range(len(tokens)):
-        for j in range(1, n + 1): # 循环生成 1-gram到n-gram
+        for j in range(1, n + 1):  # 循环生成 1-gram 到 n-gram
             if i + j <= len(tokens):
                 # 将词组拼接成字符串，作为特征
                 ngrams.append(" ".join(tokens[i:i + j]))
     return ngrams
 
-def hash_ngrams(tokens, num_buckets, ngram):
-    """
-    哈希映射
-    """
-    ngrams = get_ngrams(tokens, ngram)
-    # 对每一个生成的特征求hash并取模，得到对应的Embedding索引
-    return torch.tensor([hash(g) % num_buckets for g in ngrams], dtype=torch.long)
 
 def hash_ngrams(tokens, num_buckets, ngram):
+    """
+    确定性哈希映射：将 n-gram 映射到 1..num_buckets，0 严格保留给 PAD。
+    """
     ngrams = get_ngrams(tokens, ngram)
-    # 使用内置hash并取模，转化为Tensor格式
-    return torch.tensor([hash(g) % num_buckets for g in ngrams], dtype=torch.long)
+    if not ngrams:
+        return torch.tensor([PAD_IDX], dtype=torch.long)
+    # 对每一个生成的特征求确定性哈希并映射到 [1, num_buckets]，避免与 PAD_IDX=0 冲突
+    return torch.tensor(
+        [(deterministic_hash(g) % num_buckets) + 1 for g in ngrams],
+        dtype=torch.long,
+    )
+
 
 class TextDataset(Dataset):
     """
     数据封装：将原始文本转化为哈希索引序列。
     """
-    def __init__(self, texts, labels):
+    def __init__(self, texts, labels, num_buckets=num_buckets, ngram=ngram):
         self.texts = texts
-        self.labels = torch.tensor(labels)
+        self.labels = torch.tensor(labels, dtype=torch.long)
+        self.num_buckets = num_buckets
+        self.ngram = ngram
 
     def __len__(self):
         return len(self.texts)
@@ -625,14 +654,15 @@ class TextDataset(Dataset):
     def __getitem__(self, idx):
         # 预处理：统一转小写并按空格分词
         tokens = self.texts[idx].lower().split()
-        # 将词和n-gram映射为哈希桶索引
-        hashed_ids = hash_ngrams(tokens, num_buckets, ngram)
+        # 将词和n-gram映射为哈希桶索引（范围 1..num_buckets）
+        hashed_ids = hash_ngrams(tokens, self.num_buckets, self.ngram)
         label = self.labels[idx]
         return hashed_ids, label
 
+
 def collate_fn(batch):
     """
-    整理函数：因为每句话包含的n-gram数量不同，需要对齐长度才能放入Batch训练。
+    整理函数：因为每句话包含的n-gram数量不同，使用 PAD_IDX=0 对齐长度才能放入Batch训练。
     """
     # 找到当前Batch中最长的序列长度
     max_len = max(len(x[0]) for x in batch)
@@ -642,46 +672,47 @@ def collate_fn(batch):
     for hashed_ids, label in batch:
         # 计算需要填充的长度
         pad_len = max_len - len(hashed_ids)
-        # 在序列末尾填充0
-        padded_ids = F.pad(hashed_ids, (0, pad_len), value=0)
+        # 在序列末尾填充 PAD_IDX=0（0 不对应任何真实哈希桶）
+        padded_ids = F.pad(hashed_ids, (0, pad_len), value=PAD_IDX)
         padded.append(padded_ids)
         labels.append(label)
-    # 堆叠[Batch_Size, Max_Len]形状的张量
-    return torch.stack(padded), torch.tensor(labels)
+    # 堆叠为 [Batch_Size, Max_Len] 形状的张量
+    return torch.stack(padded), torch.tensor(labels, dtype=torch.long)
+
 
 class FastTextClassifier(nn.Module):
     def __init__(self, num_buckets, embed_dim, num_classes):
         super().__init__()
-        # 嵌入层：包含所有哈希桶的词向量矩阵，随机初始化并在训练中学习
-        self.embedding = nn.Embedding(num_buckets, embed_dim)
-        
-        # 全连接层：直接将平均后的嵌入向量映射到类别概率（线性分类）
+        # 嵌入层大小设为 num_buckets + 1，索引 0 严格作为 padding_idx（向量恒为 0 且不更新梯度）
+        self.embedding = nn.Embedding(num_buckets + 1, embed_dim, padding_idx=PAD_IDX)
+
+        # 全连接层：直接将掩码平均后的嵌入向量映射到类别得分（线性分类）
         self.fc = nn.Linear(embed_dim, num_classes)
 
     def forward(self, x):
         # 查表：[Batch_Size, Seq_Len] -> [Batch_Size, Seq_Len, Embed_Dim]
-        # 将每个哈希索引变成一个特征向量
-        embedded = self.embedding(x)          
-        
-        # 平均池化将句子中所有词和n-gram的向量求平均，得到句子的全局表示
-        # 这种做法忽略了远距离词序，但在文本分类任务中极其高效
-        avg_embedded = embedded.mean(dim=1)   # [Batch_Size, Embed_Dim]
-        
+        embedded = self.embedding(x)
+
+        # 掩码平均池化：仅对非 PAD 位置求均值，避免填充位置稀释特征表示
+        non_pad_mask = (x != PAD_IDX).unsqueeze(-1).to(embedded.dtype)  # [Batch_Size, Seq_Len, 1]
+        lengths = (x != PAD_IDX).sum(dim=1, keepdim=True).clamp(min=1).to(embedded.dtype)  # [Batch_Size, 1]
+        avg_embedded = (embedded * non_pad_mask).sum(dim=1) / lengths  # [Batch_Size, Embed_Dim]
+
         # 输出层：计算每个类别的得分 (Logits)
-        logits = self.fc(avg_embedded)        
+        logits = self.fc(avg_embedded)
         return logits
 ```
 
-**完整可运行的[FastText](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter11/FastText.py)**
+**完整可运行的[FastText](./FastText.py)**
 
 输出示例
 > 输入文本: I hate this product
 >
-> 预测概率: 正面=0.0034, 负面=0.9966
+> 预测概率: 正面=0.0136, 负面=0.9864
 >
 > 预测类别: 负面
 
-这里的训练文本信息的样本规模较小，模型参数初始化、随机哈希映射以及训练过程中的样本顺序都会引入较强的随机性，`FastText`难以形成稳定有效的判别规则进而导致多次训练结果不一致。
+这里的演示语料规模极小、哈希桶数量较少（仍存在一定哈希冲突），因此模型泛化能力有限；通过改用确定性哈希（CRC32）、为填充位保留专用索引 `padding_idx=0` 并固定随机种子，可以确保批处理结果无填充污染且跨进程完全可复现。
 
 3. **DSIR**
 
@@ -705,55 +736,96 @@ class FastTextClassifier(nn.Module):
 > **DSIR的本质是：用一个小而干净的数据集告诉我们“什么样的文本是好文本”，再从海量原始数据中按这个标准把这些文本挑出来。**
 
 ```python
+import zlib
 import numpy as np
 from collections import Counter
-def dsir_main(n):
-    # n: n-gram 的大小
-    # 特征构建 - Hashed n-grams
-    training_text = "the cat in the hat"  # 模拟目标数据集D_p
-    num_bins = 4  # 哈希桶数量（真实场景中通常 1e4 ~ 1e6）
 
-    def get_hashed_ngrams(text: str, n: int):
-        #将文本转换为 n-gram，并映射到固定哈希空间
-        tokens = text.lower().split()
 
-        # 构造 n-grams
-        ngrams = [
-            " ".join(tokens[i:i+n])
-            for i in range(len(tokens) - n + 1)
-        ]
-        # 哈希映射到 [0, num_bins)
-        return [hash(ngram) % num_bins for ngram in ngrams]
-    # 目标数据D_p的特征
-    training_hashed_ngrams = get_hashed_ngrams(training_text, n)
-    print(f"目标数据哈希索引 D_p (n={n}):", training_hashed_ngrams)
-    # 分布建模 - 估计p_hat
-    counter = Counter(training_hashed_ngrams)
-    total = len(training_hashed_ngrams)
-    probs = np.array([counter[i] / total for i in range(num_bins)])
-    print("学习到的目标分布 p_hat:", probs)
+def get_hashed_ngrams(text: str, n: int, num_bins: int):
+    """提取 1-gram 到 n-gram 并通过确定性哈希映射到 [0, num_bins)。"""
+    tokens = text.lower().split()
+    ngrams = [
+        " ".join(tokens[i:i + k])
+        for k in range(1, n + 1)
+        for i in range(len(tokens) - k + 1)
+    ]
+    return [zlib.crc32(g.encode("utf-8")) % num_bins for g in ngrams]
 
-    # 样本评分 - 候选数据D_q
-    test_text = "the cat"
-    hashed_ngrams = get_hashed_ngrams(test_text, n)
-    print(f"测试文本 '{test_text}' 的哈希索引:", hashed_ngrams)
-    eps = 1e-8
-    prob = np.prod([probs[x] + eps for x in hashed_ngrams])
-    print(f"文本 '{test_text}' 在目标分布下的估算概率:", prob)
+
+def fit_hashed_ngram_dist(texts, n: int, num_bins: int, alpha: float = 1e-2):
+    """带平滑的哈希 n-gram 分布估计。"""
+    counts = Counter()
+    for text in texts:
+        counts.update(get_hashed_ngrams(text, n, num_bins))
+    probs = np.array([counts[i] + alpha for i in range(num_bins)], dtype=np.float64)
+    return probs / probs.sum()
+
+
+def dsir_main(n: int = 2, num_bins: int = 64, k_select: int = 2):
+    # 目标数据集 D_p（规模较小但高质量）
+    target_docs = [
+        "the cat in the hat",
+        "the cat sat on the mat",
+    ]
+    # 候选数据池 D_q（包含目标相近文本、短文本、噪声文本与空文本）
+    raw_docs = [
+        "the cat in the hat",
+        "the cat sat on the mat",
+        "the cat",
+        "buy cheap watches now click here",
+        "random spam advertisement link",
+        "xyz",
+        "",
+    ]
+
+    # 1. 分别估计目标分布 p_hat(D_p) 与候选分布 q_hat(D_q)
+    p_hat = fit_hashed_ngram_dist(target_docs, n, num_bins)
+    q_hat = fit_hashed_ngram_dist(raw_docs, n, num_bins)
+
+    # 2. 在对数空间计算重要性权重 log w(x) = sum(log(p_hat / q_hat))
+    log_weights = []
+    for doc in raw_docs:
+        idxs = get_hashed_ngrams(doc, n, num_bins)
+        if not idxs:
+            # 空文本或无法提取特征时设为 -inf，避免空乘积得到 1.0 的边界错误
+            log_weights.append(-np.inf)
+        else:
+            lw = sum(np.log(p_hat[i]) - np.log(q_hat[i]) for i in idxs)
+            log_weights.append(lw)
+    log_weights = np.array(log_weights, dtype=np.float64)
+
+    # 3. 数值稳定的权重归一化（softmax）
+    finite_mask = np.isfinite(log_weights)
+    weights = np.zeros_like(log_weights)
+    if np.any(finite_mask):
+        shifted = log_weights[finite_mask] - np.max(log_weights[finite_mask])
+        exp_w = np.exp(shifted)
+        weights[finite_mask] = exp_w / exp_w.sum()
+
+    # 4. 使用 Gumbel Top-k 在对数空间执行无放回重要性重采样（与 DSIR 论文一致）
+    rng = np.random.default_rng(42)
+    gumbel_scores = log_weights + rng.gumbel(size=len(raw_docs))
+    selected_indices = np.argsort(gumbel_scores)[::-1][:k_select]
+
+    print(f"=== DSIR 演示 (n={n}, num_bins={num_bins}) ===")
+    for doc, lw, w in zip(raw_docs, log_weights, weights):
+        print(f"log w(x)={lw:8.3f} | weight={w:.4f} | {doc!r}")
+    print("重采样选中样本:", [raw_docs[i] for i in selected_indices])
+
+
 if __name__ == "__main__":
-    # 默认 n=1（unigram）
     dsir_main(n=1)
-    print("\n--- 使用 2-gram ---")
+    print()
     dsir_main(n=2)
 ```
 
-> 由于代码中的目标数据规模极小，且哈希映射本身存在随机性，该示例处于DSIR（通常适用于大规模样本）的极端小样本退化情形，多次运行可能产生不同的结果。因此示例中给出的概率数值本身并不具有实际统计意义，仅用于说明DSIR的计算流程。
+> 由于代码中的目标数据与候选数据规模极小，该示例仅用于直观展示 DSIR “同时估计 $\tilde{p}$ 与 $\tilde{q}$ → 计算对数密度比 $\log w(x)$ → 重要性重采样”的完整计算流程；真实场景下通常在千万级以上语料与 $10^4\sim 10^6$ 哈希桶上运行。
 
 ### 3.2 数据去重
 
-在大规模语言模型的数据工程中，原始语料通常需要经过系统性的去重处理。[Google研究团队的工作](https://arxiv.org/pdf/2202.06539)指出大规模训练原始的数据中普遍存在大量重复或近重复文本，而高频重复样本会使模型更容易产生“机械记忆”，降低其对语言规律的泛化学习能力，并带来潜在的隐私风险。因此，去除重复数据有助于引导模型从“死记硬背”转向对统计模式和结构性知识的真正学习。[进一步的研究表明](https://arxiv.org/pdf/2107.06499)，在相同甚至更低的训练计算量下，使用去重后的数据进行训练，模型在困惑度指标上表现更好或至少不下降，说明数据去重能够有效提升模型的训练效率与泛化能力。
+在大规模语言模型的数据工程中，原始语料通常需要经过系统性的去重处理。[Google研究团队的工作（Lee et al., 2021）](https://arxiv.org/pdf/2107.06499)指出，大规模原始训练语料中普遍存在大量重复与近重复文本；去重不仅能将模型的逐字记忆（verbatim memorization）大幅降低，还能在相同甚至更低的训练步数下取得不逊于甚至优于未去重数据的验证集困惑度，从而提升训练效率与泛化能力。[后续的隐私安全研究（Kandpal et al., 2022）](https://arxiv.org/pdf/2202.06539)进一步发现，语言模型复现训练样本的概率与样本在训练集中的重复次数呈超线性关系，因此严格去重能够显著缓解成员推断与训练数据提取等隐私风险。
 
-**在大规模数据处理中**，`哈希函数`常被用作一种高效的索引映射与特征压缩方法，通过将高维或高基数的离散特征映射到固定大小的哈希空间可以显著降低存储与计算成本，从而提升整体数据处理效率。 需要注意的是，哈希映射不可避免地会产生`哈希冲突`即多个不同特征被映射到同一哈希桶中。但是这种冲突并不会系统性地引入偏差，而是将不同特征的统计量以近似随机的方式混合在一起，因此在统计意义上表现为噪声而非确定性误差。 因此，在实际应用中通常需要在哈希空间规模、存储开销与统计精度之间进行权衡，合理选择哈希函数及桶数量，以在计算效率与建模准确性之间取得折中。
+**在大规模数据处理中**，`哈希函数`常被用作一种高效的索引映射与特征压缩方法，通过将高维或高基数的离散特征映射到固定大小的哈希空间可以显著降低存储与计算成本，从而提升整体数据处理效率。需要注意的是，哈希映射不可避免地会产生`哈希冲突`，即多个不同对象被映射到同一哈希值或哈希桶中。在**去重任务**（如精确哈希去重与布隆过滤器）中，哈希冲突会带来单侧的**假阳性误判**——即把原本不重复的样本误判为重复并错误丢弃（不会产生假阴性）；而在无符号特征计数场景中，冲突也会导致桶计数偏高（仅当配合随机符号哈希等机制时才可消除内积估计的系统偏差）。因此，在实际应用中必须结合数据规模合理选择哈希位数与桶数量，将冲突概率控制在可接受范围内。
 
 接下来介绍3种去重算法：
 
@@ -769,11 +841,11 @@ def exact_deduplication():
     print("原始数据:")
     print(items)
 
-    # 使用哈希进行精确去重
+    # 使用 128 位哈希进行精确去重（若不依赖第三方库，也可使用标准库 hashlib.sha256(item.encode("utf-8")).digest()）
     seen_hashes = set()
     deduped_items = []
     for item in items:
-        h = mmh3.hash(item)
+        h = mmh3.hash128(item)
         if h not in seen_hashes:
             seen_hashes.add(h)
             deduped_items.append(item)
@@ -783,6 +855,8 @@ if __name__ == "__main__":
     exact_deduplication()
 ```
 
+> **工程提示**：在大规模网页语料去重中切勿使用 32 位哈希（如 `mmh3.hash`，值域仅 $2^{32}\approx 4.29\times 10^9$）。根据生日悖论，32 位哈希在约 7.7 万条独立文档时就已有 50% 概率发生冲突；在 $10^8\sim 10^9$ 级网页语料上会错误丢弃数百万乃至数亿条原本唯一的文档。因此精确去重应至少使用 64 位，工业界通常使用 128 位（如 `mmh3.hash128`）或 256 位哈希（如 `hashlib.sha256`）。
+
 2. **[bloom过滤器](https://en.wikipedia.org/wiki/Bloom_filter)**
 
 <div align="center">
@@ -790,7 +864,7 @@ if __name__ == "__main__":
   <p><em>图 8. Bloom Filter示意图</em></p>
 </div>
 
-`Bloom Filter`通过哈希函数将对象映射到位数组中并置位，用于判断对象是否曾经出现过。它不存储对象本身，只记录样本的出现痕迹。使用多个哈希函数可以将对象映射到多个位置，查询时需要所有位置都为 1 才判定“出现过”。在大规模数据处理中，这种设计可以显著降低哈希冲突导致的假阳性概率（即把未出现过的对象误判为出现过），而不是为了消除随机性。但在小样本或位数组非常小的情况下，增加哈希函数可能会导致更多位置被提前置1反而增加误判概率，使Bloom Filter的查询正确率下降。
+`Bloom Filter`通过哈希函数将对象映射到位数组中并置位，用于判断对象是否曾经出现过。它不存储对象本身，只记录样本的出现痕迹。使用 $k$ 个独立哈希函数将对象映射到长度为 $m$ 的位数组中，查询时需所有对应位均为 1 才判定“可能出现过”。在已插入 $n$ 个元素时，布隆过滤器的假阳性概率近似为 $p \approx (1 - e^{-kn/m})^k$，当 $k^* = \frac{m}{n}\ln 2$ 时假阳性率最小。可见，增加哈希函数数量能否降低假阳性率取决于**每元素分配的位数 $m/n$**（而非绝对样本量大小）：当 $k < k^*$ 时增加 $k$ 可降低假阳性率；一旦 $k > k^*$（或位数组相对于元素数过小导致过多位被置 1），继续增加哈希函数反而会使假阳性率上升。
 
 **示例分析：判断单词是否出现过**
 
@@ -837,7 +911,7 @@ Step4 查询另一个新单词"god"
 
 > 两个位置都为1则Bloom Filter判断"god"**可能出现过**，但实际上"god"并未出现在items = ["cat", "dog"]中，这也就是**假阳性**（误判）。
 
-*可以运行的代码[Bloom Filter简化实现示例](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter11/bloom%20Filter%E7%AE%80%E5%8C%96%E5%AE%9E%E7%8E%B0)。*
+*可以运行的代码[Bloom Filter简化实现示例](./bloom%20Filter简化实现)。*
 
 3. **局部敏感哈希（LSH）**
 
@@ -847,7 +921,7 @@ LSH的核心目标是：**在大规模文本集合中，快速找出相似文档
 
 为了计算相似度，我们首先需要把文本量化为集合`k-Shingling`：
 
-  - 将文本切分为长度为k的连续片段，例如文本`"今天天气很好"`的分为连续两个词为一组`{"今天", "天天", "天气", "气很", "很好"}`。
+  - 将文本切分为长度为k的连续片段，例如文本`"今天天气很好"`分为连续两个字（字符级 2-shingle）为一组`{"今天", "天天", "天气", "气很", "很好"}`。
    - **原理**：如果两个文本相似，它们会共享很多相同的词组。
    - **数学表示**：
       文档A → 集合 $S_A$ ，文档B → 集合 $S_B$ ，相似度衡量**Jaccard相似度**。
@@ -906,12 +980,12 @@ LSH中band级别的匹配概率，用的不是一个新的相似度，而是整�
 **调整阈值**
 
 <div align="center">
-  <img src="./images/11-9-bank与相似度关系.png" alt="bank与相似度关系" width="800">
-  <p><em>图 9. bank与相似度关系</em></p>
+  <img src="./images/11-9-bank与相似度关系.png" alt="band与相似度关系" width="800">
+  <p><em>图 9. band 与相似度关系（固定签名总长度 n = b × r = 100 时不同 b 值对应的碰撞概率 S 曲线）</em></p>
 </div>
 
-- **增加r** :提高单个band的全匹配门槛，使只有高相似度文档才可能发生碰撞，阈值右移。
-- **增加b** ：增加发生碰撞的“尝试次数”，使较低相似度文档也可能成为候选，阈值左移。
+- **增加r**（保持 $b$ 不变）：提高单个band的全匹配门槛，使只有高相似度文档才可能发生碰撞，阈值右移。
+- **增加b**（保持 $r$ 不变，或固定签名总长度 $n=b\times r$ 使 $r=n/b$ 同步减小，如图 9 中 $n=100$ 所示）：增加发生碰撞的“尝试次数”，使较低相似度文档也可能成为候选，阈值左移。
 
 **三步分工合作**
 
@@ -989,7 +1063,7 @@ print("是否成为LSH候选相似对:", is_candidate)
 
 **训练数据安全**
 
-这项由Claude创始人Anthropic与英国人工智能安全研究所等机构进行的[最新研究](https://www.pcgamer.com/software/ai/anthropic-reveals-that-as-few-as-250-malicious-documents-are-all-it-takes-to-poison-an-llms-training-data-regardless-of-model-size)揭示了大型语言模型（LLM）在数据安全方面的脆弱性：**“模型中毒”门槛远低于预期**。研究发现，无论模型规模或训练数据量大小，仅需**250份恶意文档**即可在模型中植入“后门”漏洞。这意味着恶意行为者无需控制大规模数据，只需通过植入特定触发词如胡言乱语或隐藏指令，就能在模型输出中引发错误或建立窃取敏感数据的通道。**这一发现强调了在LLM训练阶段对数据来源进行严格审计和防御性过滤的极端重要性。**
+这项由Anthropic与英国人工智能安全研究所（UK AISI）、艾伦·图灵研究所等机构合作开展的[最新研究](https://arxiv.org/abs/2510.07192)揭示了大语言模型（LLM）在数据安全方面的脆弱性：**“模型中毒”门槛远低于预期**。研究在6亿至130亿（600M–13B）参数规模的模型上发现，仅需约**250份恶意文档**即可稳定植入“遇到特定触发词即输出乱码”的拒绝服务型后门，所需样本数与模型规模及训练数据总量基本无关。作者同时指出，这一规律能否推广到更大规模模型或更具危害性的后门（如敏感数据泄露）目前尚不明确。**这一发现强调了在LLM训练阶段对数据来源进行严格审计和防御性过滤的重要性。**
 
 **数据可用性**
 
@@ -1007,18 +1081,18 @@ print("是否成为LSH候选相似对:", is_candidate)
 
 $$
 \mathrm{Surprisal}(w_t)
-= -\log P(w_t \mid h_t)
+= -\log P_{\text{ref}}(w_t \mid h_t)
 $$
 
 其中：
 
-- $h_t$ 表示输入到语言模型中的上下文信息，其通常由大模型的隐藏状态表示；
-- $w_t$ 表示从上下文中**人为删除的、具有较高信息量的关键token**如特定人名、地名或专有术语；
-- $\mathrm{Surprisal}(w_t)$  表示在**香农信息论框架下**，token $w_t$  在给定上下文  $h_t$ 时所携带的信息量，该值表现LLM对  $w_t$  的“意外程度”——数值越大，表示模型对该token的预测概率越低即该token在当前上下文中携带的信息量越高。
+- $P_{\text{ref}}(w_t \mid h_t)$ 由一个**外部开源参考模型**（论文中使用如 `bert-base-uncased` 等开放模型，而非待测黑盒闭源大模型本身）在上下文表示 $h_t$ 下给出，从而在无需访问待测黑盒模型权重与概率分布的前提下评估各token的可预测性；
+- $w_t$ 表示文本中待评估并在构造探针时将被**掩码（`[MASK]`）的高信息量关键token**（如特定人名、地名、专有术语或罕见词）；
+- $\mathrm{Surprisal}(w_t)$ 表示在**香农信息论框架下**，参考模型在给定上下文 $h_t$ 时对 $w_t$ 的“惊奇度/信息量”——数值越大，说明仅凭常规语言上下文越难以猜出该token。
 
 > `token`的信息量可以理解为模型在给定上下文下预测该token的难度，人名、专有名词和领域术语等token通常位于语言分布的长尾区域，候选空间大且难以通过上下文压缩，因此具有较低的先验预测概率，尽管它们在出现前不易被准确预测，但一旦生成往往能够显著减少句子在语义层面的不确定性，从而在语言建模中承担主要的信息负载。**换言之，模型通常能够判断“这里应出现什么类型的信息”，但难以提前确定“具体是哪一个”，而高信息量token正是帮助模型明确具体类型的关键。**
 
-通过在输入文本中识别并移除具有较高Surprisal值的token来构建受扰动的上下文，并进一步观察模型在自由生成过程中，是否能够以显著高于随机或语言先验水平的成功率重构这些原本具有低先验概率的内容，从而对模型中**是否存在训练数据记忆痕迹进行统计意义上的评估。**
+通过参考模型识别文本中具有较高Surprisal值的token，并在保持周围上下文不变的情况下将其替换为`[MASK]`构造**完形填空式（cloze）重构探针**，随后测试待测黑盒模型能否以显著高于随机或语言先验水平的准确率还原这些被掩码的低先验概率词，从而对模型中**是否存在训练数据记忆痕迹进行统计意义上的评估。**
 **实验结果表明**，在版权内容识别如小说与新闻文本以及数据污染检测如评测基准泄露等任务中，该方法相较于传统的前缀补全策略，展现出更高的判别精度与更强的对过滤与安全机制的鲁棒性，为模型合规性审计、作者权益保护以及评测结果真实性验证提供了关键的技术支撑。
 
 > 需要注意的是**信息引导探针并不直接证明模型存储了完整训练样本，而是提供了一种在“黑盒”条件下检测异常记忆行为的统计证据。**
@@ -1037,13 +1111,13 @@ $$
 
 ## 参考资料
 
-- [Google研究团队的数据工作](https://arxiv.org/pdf/2202.06539)
-- [去重数据用于训练的优点](https://arxiv.org/pdf/2107.06499)
+- [Lee et al. (Google Research): Deduplicating Training Data Makes Language Models Better](https://arxiv.org/pdf/2107.06499)
+- [Kandpal et al.: Deduplicating Training Data Mitigates Privacy Risks in Language Models](https://arxiv.org/pdf/2202.06539)
 - [LSH数据去重](http://infolab.stanford.edu/~ullman/mmds/ch3n.pdf)
 - [CCNet研究](https://arxiv.org/pdf/1911.00359)
-- [FastText](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter11/FastText.py)
+- [FastText](./FastText.py)
 - [bloom过滤器](https://en.wikipedia.org/wiki/Bloom_filter)
-- [Bloom Filter简化实现示例](https://github.com/1iyouzhen/CS336-Chinese-co-construction/blob/main/docs/chapter11/bloom%20Filter%E7%AE%80%E5%8C%96%E5%AE%9E%E7%8E%B0)
-- [最新研究](https://www.pcgamer.com/software/ai/anthropic-reveals-that-as-few-as-250-malicious-documents-are-all-it-takes-to-poison-an-llms-training-data-regardless-of-model-size)
+- [Bloom Filter简化实现示例](./bloom%20Filter简化实现)
+- [最新研究（Poisoning Attacks on LLMs Require a Near-constant Number of Poison Samples）](https://arxiv.org/abs/2510.07192)
 - [LLM驱动的科学研究](https://www.weforum.org/stories/2025/12/data-ai-training-synthetic)
 - [LLM数据评估研究](https://arxiv.org/abs/2503.12072)
