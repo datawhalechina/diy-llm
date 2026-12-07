@@ -24,7 +24,7 @@ GPU 的基本概念与执行模型已在第六章详细讲解，建议先回顾�
 
 **共享内存 bank conflict**
 
-共享内存划分为 32 个 bank，每个 bank 宽 4 字节。**同一时钟周期内，每个 bank 只能服务一个线程**。若同一时钟周期内 warp 中多个线程访问同一 bank 的不同地址，就会发生 bank conflict，访问被串行化。
+共享内存划分为 32 个 bank，每个 bank 宽 4 字节。**同一时钟周期内，每个 bank 只能服务一个 32 位地址的访问**（同一 warp 内多个线程读取同一 bank 的相同地址时会触发广播，不产生冲突）。若同一时钟周期内 warp 中多个线程访问同一 bank 的不同地址，就会发生 bank conflict，访问被串行化。
 
 **延迟隐藏与驻留 Warp**
 
@@ -43,7 +43,7 @@ GPU 的基本概念与执行模型已在第六章详细讲解，建议先回顾�
 
 这是典型的**寄存器压力导致低占用率**的情况。需要注意：高占用率并非总是最优，实际中需与计算效率比如是否发生寄存器溢出、指令级并行度等进行权衡。
 
-对于极轻量的逐元素操作，若每线程只处理一个元素，会产生大量短线程。可采用**线程粗化**：让每线程处理多个元素（如 8 个），减少线程总数、提高单线程计算强度，并简化调度。
+对于极轻量的逐元素操作，若每线程只处理一个元素，会产生大量短线程。可采用**线程粗化**：让每线程处理多个元素（如 8 个），减少线程总数、摊薄索引计算与调度开销，并提升指令级并行度（ILP）或配合向量化访存（注：纯逐元素操作本身无数据复用，线程粗化不会改变其算术强度）。
 
 **用硬件原理辅助判断瓶颈**
 
@@ -147,7 +147,7 @@ def benchmark(description: str, run: Callable, num_warmups: int = 1, num_trials:
     return mean_time
 ```
 
-这样如果 CPU 运行较快，它会等待 GPU 执行实际完成，反之亦然。现在测量**完成取平均值**，因为单次测量可能会因 GPU 的热特性等因素产生波动，因此需要多次**重复测量**，取平均值后返回结果。
+这样当 CPU 提前完成内核分发时，会阻塞等待 GPU 真正执行完毕（若 GPU 已提前完成，则同步调用会立即返回）。现在测量**完成取平均值**，因为单次测量可能会因 GPU 的热特性等因素产生波动，因此需要多次**重复测量**，取平均值后返回结果。
 
 **基准测试过程中两个关键点：进行预热操作，调用 CUDA 同步**。
 
@@ -155,7 +155,7 @@ def benchmark(description: str, run: Callable, num_warmups: int = 1, num_trials:
 
 ### 3.2 矩阵乘法的基准测试
 
-现在我们可以进行矩阵乘法的基准测试。我将逐步演示部分结果，虽然只是用数据验证已知结论，但希望通过具体演示确保理解一致。在原课程中使用的**A100 GPU**上运行测试，针对**不同尺寸的矩阵乘法进行测量**，系统收集了各个维度的矩阵乘法耗时数据。
+现在我们可以进行矩阵乘法的基准测试。我将逐步演示部分结果，虽然只是用数据验证已知结论，但希望通过具体演示确保理解一致。以下演示截图取自原课程在 **H100 GPU（80GB HBM3）** 上针对**不同尺寸的矩阵乘法**测得的耗时数据。
 
 
 ```python
@@ -187,7 +187,7 @@ def benchmark(description: str, run: Callable, num_warmups: int = 1, num_trials:
   <p><em>图 1. 矩阵运算时间</em></p>
 </div>
 
-随着矩阵尺寸增大，运行时间呈现超线性增长。但在最小尺寸（如 1024 和 2048）时耗时几乎不变，此时固定开销占主导。当矩阵更大后，计算量按 $O(n^3)$ 显著增加，这是耗时上升的主要原因；工作有时候会被拆分到多个 Block 和 SM 上，全局内存访问也会增多，但内存访问量仅按 $O(n^2)$ 增长，并非导致耗时明显上升的主导因素。
+随着矩阵尺寸增大，运行时间呈现超线性增长。但在最小尺寸（如 1024 和 2048）时耗时几乎不变，此时固定开销占主导。当矩阵更大后，计算量按 $O(n^3)$ 显著增加；虽然矩阵本身的数据规模仅按 $O(n^2)$ 增长（在超出片上缓存后，分块矩阵乘法的实际 HBM 访存量仍按 $O(n^3 / \sqrt{M})$ 随硬件缓存容量 $M$ 缩放），但借助分块与缓存复用，算术强度足以超过 GPU 的 Roofline 拐点，进入计算受限区，因此 $O(n^3)$ 的计算量成为耗时上升的主导因素。
 
 ---
 
@@ -239,14 +239,14 @@ def benchmarking():
 
 ```
 
-将 MLP 扩展至 256 维，设置四层网络，批处理大小为 256 ，执行两个训练步。测得耗时 6.2 秒(mlp_base)。
+将 MLP 扩展至 256 维，设置四层网络，批处理大小为 256，执行两个训练步，测得耗时约 6.3 毫秒（`mlp_base`）。
 
 <div align="center">
   <img src="./images/7-2-缩放各种参数的规律.png" alt="7-2-缩放各种参数的规律" width="800">
   <p><em>图 2. 缩放各种参数的规律</em></p>
 </div>
 
-进行基础扩展测试：将训练步数从 2 逐步增加到 5，分别进行基准测试。与矩阵乘法不同，增加 MLP 的前向与反向传播次数时，运行时间应呈线性增长。实际数据也印证了这一点，每次 MLP 执行约 5 秒，总体运行时间基本符合 $n \times 5$ 秒的规律。同样，当网络层数从 2、3、4 增加到 5 层时，运行时间也随层数线性递增，单层约 5 秒（略少），总体耗时约为层数的倍数。这再次验证了线性缩放规律。
+进行基础扩展测试：以基准配置（2 步、4 层）为起点，先将训练步数放大为原来的 2、3、4、5 倍（即 4、6、8、10 步）分别进行基准测试。与矩阵乘法不同，增加 MLP 的前向与反向传播步数时，运行时间应呈线性增长。图 2 的实测数据印证了这一点：`scale` 每增加 1（步数增加 2 步），耗时约增加 5.3 毫秒（约 11.33、16.76、22.03、27.31 毫秒）。同样，当网络层数放大为原来的 2、3、4、5 倍（即 8、12、16、20 层）时，运行时间也随层数线性递增：`scale` 每增加 1（层数增加 4 层），耗时约增加 3.6 毫秒（约 9.70、13.27、16.86、20.43 毫秒）。这再次验证了线性缩放规律。
 
 无论是训练步数还是网络层数，都与运行时间存在清晰的线性关系，符合预期。这个基准测试函数会做少量预热并执行 CUDA 同步，能测量任意代码的运行时间。但它属于粗粒度工具，只能反映整体快慢，无法定位具体耗时位置。需要更精确分析时，我们通常会改用Profiling。
 
@@ -304,7 +304,7 @@ def profiling():
   <p><em>图 3. sleep的性能分析</em></p>
 </div>
 
-观察运行结果会发现100%的时间都消耗在名为CUDA设备同步的操作上，因为实际上**没有GPU计算任务**。
+观察图 3 会发现，`Self CPU time total` 仅记录了 `11.610 us`，且其中 100% 都来自 `cudaDeviceSynchronize`，50 毫秒的 `time.sleep` 并未出现。这是因为 **`torch.profiler` 只追踪 PyTorch 算子与 CUDA API 调用，无法统计纯 Python 函数的执行时间**；由于本例没有任何 PyTorch/GPU 计算任务，分析器唯一捕获到的事件就是外部包装函数调用的 `cudaDeviceSynchronize`。
 
 ### 4.2 矩阵加法的性能分析
 
@@ -333,11 +333,11 @@ def profiling():
 
 在 Python 中调用加法函数时，我们直接接触的只有 `add` 函数，但底层实际上经历了多个执行阶段。
 
-操作会经过 PyTorch 的 C++ 接口层 `aten:add`（表格第二行），由它完成加法操作的封装与分派。随后，调用具体的 CUDA 内核函数 `vectorized_elementwise_kernel4`（表格第三行），在 `nativeCUDA` 中执行实际的向量加法。
+操作会经过 PyTorch 的 C++ 接口层 `aten::add`（第 1 条记录），由它完成加法操作的封装与分派；随后在 GPU 上调用模板内核 `at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctor_add...>`（第 2 条记录，其中 `4` 表示单线程向量化处理 4 个元素），执行实际的逐元素加法。
 
 除此之外，还有 CUDA 内核启动和设备同步的开销：前者是 CPU 执行指令并向 GPU 发起内核调用的过程，后者则需要等待 GPU 完成计算并返回结果，这些过程本身也会消耗时间。最终，统计得到的总耗时为：**CPU 上 1.4 毫秒，CUDA 上 17 微秒。**
 
-可以看到，GPU 实际计算非常快，而 CPU 端的开销相对更大。进一步观察 CPU 自身耗时（Self CPU Time），可以发现 `aten:add` 等 C++ 接口调用占据了较多时间。这也说明，GPU 运算之外，CPU 端的接口调用、内核启动和同步同样会带来额外开销。这就是一次简单矩阵加法背后的完整执行过程。
+可以看到，GPU 实际计算非常快，而 CPU 端的开销相对更大。进一步观察 CPU 自身耗时（Self CPU Time），可以发现 `aten::add` 等 C++ 接口调用占据了较多时间。这也说明，GPU 运算之外，CPU 端的接口调用、内核启动和同步同样会带来额外开销。这就是一次简单矩阵加法背后的完整执行过程。
 
 ### 4.3 矩阵乘法
 
@@ -355,7 +355,7 @@ def profiling():
     matmul_profile = profile("matmul", run_operation2(dim=2048, operation=matmul_function))
 ```
 
-矩阵乘法的执行过程也类似。这里我们使用两个 2048 × 2048 的矩阵进行乘法运算，并再次通过分析器观察性能数据。可以看到 `aten:matmul` 调用，这是 PyTorch 底层的矩阵乘法接口。随后，操作会分派到 NVIDIA 的高性能矩阵乘法 CUDA 库 **CUTLASS**，再调用具体的 CUTLASS 内核。其中的参数包含分块（Tile）尺寸、线程块数量等配置，这些参数共同决定了矩阵乘法的具体执行方式。
+矩阵乘法的执行过程也类似。这里我们使用两个 2048 × 2048 的矩阵进行乘法运算，并再次通过分析器观察性能数据。可以看到 `aten::matmul` 调用，这是 PyTorch 底层的矩阵乘法接口。随后，操作会分派到 NVIDIA 的高性能矩阵乘法 CUDA 库 **CUTLASS**，再调用具体的 CUTLASS 内核。其中的参数包含分块（Tile）尺寸、线程块数量等配置，这些参数共同决定了矩阵乘法的具体执行方式。
 
 在底部，同样可以看到两个熟悉的操作：CUDA 内核启动（`cuLaunchKernel`）和 CUDA 设备同步（`cudaDeviceSynchronize`）。最后，对比 CPU 和 CUDA 的耗时分布，可以发现**由于矩阵乘法比向量加法计算量更大，CUDA 部分的耗时也显著增加**。
 
@@ -389,7 +389,7 @@ def profiling():
 通过 PyTorch Profiler 输出的内核名称，我们可以获取很多底层实现信息。例如，矩阵乘法内核 `cutlass_80_simt_sgemm_64x64x16` 中：
 
 - `cutlass`：表示使用 NVIDIA 的 CUTLASS 线性代数库。
-- `80`：表示 SM 架构版本，例如 SM80 对应 A100。
+- `80`：表示内核面向的 SM 架构版本（SM80 对应 Ampere/A100，在更高架构如 Hopper/H100 上也会兼容复用）。
 - `sgemm`：表示单精度通用矩阵乘法。
 - `64x64x16`：表示内核使用的分块尺寸。
 
@@ -490,11 +490,7 @@ def profiling():
 
 现在来看一个更复杂的场景：以最初用于基准测试的 MLP 为例，假设我们希望进一步优化它的运行性能，就需要进行更细致的性能分析。
 
-使用 PyTorch Profiler 后，可以看到 MLP 前向传播和反向传播中的各种操作，包括矩阵乘法、线性运算以及梯度累积等。观察 CUDA 内核的执行情况，可以发现矩阵乘法占据了大部分计算时间。由于界面限制，当前结果最多显示 10 个条目，虽然列表有所截断，但仍能看出矩阵乘法是主要的性能开销。
-
-不过，这里也出现了一个值得注意的问题：在 `Self CUDA` 一列中，只有 31% 的时间归属于 `xmma` 内核，而 `aten::mm` 却占据了 60%，但没有直接展示对应的 CUDA 内核实现。
-
-这使得我们难以进一步判断 `aten::mm` 底层究竟执行了什么。对于 MLP 这样包含大量操作的复杂模块，仅依靠当前的可视化结果，很难完整地理解底层执行过程，也不利于进一步定位性能瓶颈。
+对前述 MLP 执行 `profile()` 后（由于设置 `row_limit=10`，表格仅显示前 10 条），可以看到前向与反向传播中的矩阵乘法占据了绝大部分 GPU 时间。但在 `key_averages()` 这种按名称扁平汇总的表格中，会出现分析局限：例如叶算子 `aten::mm` 的 `Self CUDA` 汇总了它调用的全部底层 GEMM 内核（如占比约 60%），而单个具体内核符号（如某个 `xmma` 变体，占比约 31%）只对应其中一部分，其余不同转置/分块变体往往被 `row_limit=10` 截断，且表格无法直观呈现各层前向、反向调用点与底层 CUDA 内核在时间线上的对应关系。对于包含大量算子的复杂模型，仅靠汇总表很难完整定位端到端瓶颈。
 
 ---
 
@@ -611,7 +607,7 @@ pytorch_time = benchmark("pytorch_gelu", run_operation1(dim=16384, operation=pyt
   <p><em>图 14. 手动 gelu 的性能分析</em></p>
 </div>
 
-剖析底层运行机制。手工实现的 GeLU 虽然做了向量化，但仍会启动多个 CUDA 内核来完成大量运算。从性能分析结果可以看到，相关 CUDA 内核被多次调用，每次调用都可能引入启动与调度开销，最终累积成可观的时间成本，这与我们之前的直觉判断一致。
+剖析底层运行机制。手工实现的 GeLU 虽然每个子算子都做了向量化，但整个表达式被拆分成了 9 个独立的 CUDA 内核（6 次乘法、2 次加法、1 次 `tanh`）。对于 $16384 \times 16384$（约 1 GiB）的大张量，每个内核都需要从 HBM 读入输入并将中间结果写回 HBM，导致总 HBM 访存量膨胀约 10 倍以上（`Self CUDA` 从 `0.702 ms` 暴增至 `7.669 ms`），同时还叠加了多次内核启动开销，这正是未融合实现慢约一个数量级的根本原因。
 
 <div align="center">
   <img src="./images/7-16-pytorch的gelu的性能分析.png" alt="7-16-pytorch的gelu的性能分析" width="800">
@@ -805,7 +801,7 @@ Triton 的一个突出优势是，它常常能写出接近甚至超越许多原�
 
 **Triton实现Softmax（整行装入一个块）**
 
-当矩阵一行的大小不超过线程块大小时，可以将一行完整分配给一个线程块。Triton代码几乎与普通PyTorch一致，因为块内操作自动涵盖归约和广播。
+当矩阵一行的长度不超过单个数据块大小 `BLOCK_SIZE`（且能装入片上寄存器/SRAM，Triton 要求 `BLOCK_SIZE` 为 2 的幂且满足 `BLOCK_SIZE >= n_cols`）时，可以将一整行交给一个程序实例处理。Triton 代码几乎与普通 PyTorch 一致，因为块内操作会自动完成归约和广播。
 
 ```python
 @triton.jit
@@ -829,14 +825,14 @@ def softmax_kernel(x_ptr, y_ptr, n_cols, BLOCK_SIZE: tl.constexpr):
 
 **Triton实现行求和（数据超过块大小，需分块归约）**
 
-当行长度超过线程块大小时，需要在块内**循环处理多个 tile**，每个线程维护一个局部累加器，最后跨线程归约。
+当行长度超过单次处理的 `BLOCK_SIZE` 时，需要在程序实例内**沿列方向循环处理多个 tile**，用长度为 `BLOCK_SIZE` 的块级向量累加器累加各个 tile，最后对累加器执行块内归约。
 
 ```python
 @triton.jit
 def row_sum_kernel(x_ptr, y_ptr, M, N, BLOCK_SIZE: tl.constexpr):
     pid = tl.program_id(0)          # 负责第pid行
     row_start = pid * N
-    acc = tl.zeros((BLOCK_SIZE,), dtype=tl.float32)  # 局部累加器
+    acc = tl.zeros((BLOCK_SIZE,), dtype=tl.float32)  # 块级向量累加器
 
     for start in range(0, N, BLOCK_SIZE):
         offsets = row_start + start + tl.arange(0, BLOCK_SIZE)
@@ -844,14 +840,14 @@ def row_sum_kernel(x_ptr, y_ptr, M, N, BLOCK_SIZE: tl.constexpr):
         x = tl.load(x_ptr + offsets, mask=mask, other=0.0)
         acc += x                     # 累加当前tile
 
-    result = tl.sum(acc, axis=0)     # 跨线程归约求和
+    result = tl.sum(acc, axis=0)     # 块内归约求和
     tl.store(y_ptr + pid, result)    # 标量结果写回
 ```
 
 关键要点：
 
 - 外层循环沿列方向遍历 tile，每次加载一个 tile 的数据并累加。
-- 循环结束后使用 `tl.sum` 完成线程间归约，得到该行的总和。
+- 循环结束后使用 `tl.sum` 完成块内归约，得到该行的总和。
 - 这种**块内循环 + 局部累加 + 最后归约**的模式，是处理大行（或更一般的大维度）的核心方法，也是后续矩阵乘法分块的基础。
 
 ---
@@ -861,7 +857,7 @@ def row_sum_kernel(x_ptr, y_ptr, M, N, BLOCK_SIZE: tl.constexpr):
 把朴素矩阵乘法的实现写成 Triton 内核：每个程序实例负责输出矩阵的一个 `BLOCK_M × BLOCK_N` 数据块，沿 K 维循环加载输入块，并用 `tl.dot` 累加部分结果。阅读代码时重点关注二维索引、循环累加和输出写回。
 
 ```python
-# A 是 M × K 矩阵，B 是 K × N 矩阵，C 是 M × N 矩阵
+# A 是 M × K 矩阵，B 是 K × N 矩阵，C 是 M × N 矩阵（假设行优先连续存储）
 @triton.jit
 def matmul_kernel(A_ptr, B_ptr, C_ptr, M, N, K,
                   BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):
@@ -874,11 +870,15 @@ def matmul_kernel(A_ptr, B_ptr, C_ptr, M, N, K,
 
     for k in range(0, K, BLOCK_K):
         offs_k = k + tl.arange(0, BLOCK_K)
-        a = tl.load(A_ptr + offs_m[:, None] * K + offs_k[None, :],mask=offs_m < M)  
-        b = tl.load(B_ptr + offs_k[:, None] * N + offs_n[None, :],mask=offs_n < N)
-        acc += tl.dot(a, b)   
-    acc = tl.maximum(acc, 0)  
-    tl.store(C_ptr + offs_m[:, None] * N + offs_n[None, :], acc)
+        a_mask = (offs_m[:, None] < M) & (offs_k[None, :] < K)
+        b_mask = (offs_k[:, None] < K) & (offs_n[None, :] < N)
+        a = tl.load(A_ptr + offs_m[:, None] * K + offs_k[None, :], mask=a_mask, other=0.0)
+        b = tl.load(B_ptr + offs_k[:, None] * N + offs_n[None, :], mask=b_mask, other=0.0)
+        acc += tl.dot(a, b)
+
+    # 可选：若需融合激活函数（如 ReLU），可在写回前添加 acc = tl.maximum(acc, 0)
+    c_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
+    tl.store(C_ptr + offs_m[:, None] * N + offs_n[None, :], acc, mask=c_mask)
 ```
 
 值得注意的一些细节：
@@ -907,12 +907,12 @@ offsets = block_start + tl.arange(0, BLOCK_SIZE)
 
 ```python
 a = 0.79788456 * (x + 0.044715 * x * x * x)
-exp = tl.exp(2 * a)
-tanh = (exp - 1) / (exp + 1)
-y = 0.5 * x * (1 + tanh)
+# 利用 0.5 * (1 + tanh(a)) = sigmoid(2a)，避免直接计算 (exp(2a)-1)/(exp(2a)+1) 在 x >= 10.07 (FP32) 时因 inf/inf 溢出产生 NaN
+# 也可在 Triton 3.x 中调用 from triton.language.extra import libdevice; tanh = libdevice.tanh(a)
+y = x * tl.sigmoid(2.0 * a)
 ```
 
-这里没有直接调用 `tanh`，所以用指数手动实现，公式与之前一致。计算完成后，用 `tl.store(y_ptr + offsets, y, mask=mask)` 把结果写回输出。
+这里利用恒等式 $\frac{1 + \tanh(a)}{2} = \sigma(2a)$，直接调用 Triton 内置的 `tl.sigmoid` 完成计算（如果写成 `(tl.exp(2 * a) - 1) / (tl.exp(2 * a) + 1)`，在 FP32 下当 $x \ge 10.07$ 时 `tl.exp(2 * a)` 会上溢为 `inf`，进而产生 `inf / inf = NaN`）。计算完成后，用 `tl.store(y_ptr + offsets, y, mask=mask)` 把结果写回输出。
 
 ---
 
