@@ -54,7 +54,7 @@ $$6 \times (70 \times 10^9) \times (15 \times 10^{12}) \approx 6.3 \times 10^{24
   <p><em>图 2. H100 性能明细</em></p>
 </div>
 
-> 结构化稀疏，是一种模型压缩的方法，通常是对稠密模型按照50%的稀疏度进行剪枝（稀疏形式为n:m，即m个连续权重里必须剪掉n个，类型有 2:4、4:8、8:16)。还有一种灵活度更高的非结构化剪枝方法，可以按照百分比进行剪枝，但通常相对于结构化剪枝性能更差。
+> 这里 H100 硬件加速的是**半结构化（细粒度结构化）稀疏**，属于模型压缩方法的一种，通常将稠密模型按 50% 稀疏度剪枝（一般记作 $N:M$ 稀疏，即每 $M$ 个连续权重中**至多保留 $N$ 个非零值**、剪掉至少 $M-N$ 个；常见如 2:4、4:8、8:16，其中 NVIDIA Ampere/Hopper Sparse Tensor Core 原生加速 2:4 稀疏）。相比之下，灵活度更高的非结构化剪枝在同等稀疏度下通常能保留更高的模型精度，但由于非零元素分布不规则、访存不连续，在通用 GPU 上的**硬件加速性能（实际运行速度）**往往更差。
 
 <div align="center">
   <img src="./images/3-3-剪枝方法介绍.png" alt="剪枝方法介绍" width="800">
@@ -106,7 +106,7 @@ $$ \text{最大参数量} = \frac{640 \times 10^9 \text{ bytes}}{16 \text{ bytes
 - 优化器状态（optimizer state）
 - 激活值（activations）
 
-都以张量形式存在。更多关于张量的知识可见 [PyTorch docs/zh on tensors](https://docs/zh.pytorch.org/docs/zh/stable/tensors.html)。
+都以张量形式存在。更多关于张量的知识可见 [PyTorch docs on tensors](https://pytorch.org/docs/stable/tensors.html)。
 
 以 DeepSeek V3.2 为例，其所有参数都以张量形式存储在模型文件中：
 
@@ -319,10 +319,7 @@ y: Float[torch.Tensor, "batch seq hidden"] = torch.randn(100, 5)  # 形状与注
 代码依然会正常运行，不会抛出任何错误。Python 的类型注解（Type Hints）本身是可选的、非强制的，主要用于工具（如 IDE、mypy）做静态分析，而不是运行时校验。尽管不强制校验，jaxtyping 仍带来巨大工程价值，当你将来修改模型（比如增加 heads 维度）：
 
 - 类型注解会提醒你哪里需要同步更新。
-- IDE（如 VS Code、PyCharm）能基于注解提供：
-    - 自动补全
-    - 重构支持（rename dimension）
-    - 错误高亮（如果你在 einsum 中拼错了维度名）
+- 在阅读代码和代码审查时一目了然，配合静态类型检查器可检查基本类型（如 `torch.Tensor`），若结合 `beartype` / `typeguard` 等运行时检查器，还可在运行阶段自动捕获维度不匹配和维度名拼写错误。
 > 注意：另外需要注意的一点是，`jaxtyping`也提供了可选地运行时检验，第三方库如 beartype 也提供了类型注解做运行时校验的功能，读者感兴趣可自行探索。
 
 **用 einops.einsum 替代矩阵乘法 + 转置**
@@ -400,8 +397,8 @@ x = einsum(x, w, "... hidden1, hidden1 hidden2 -> ... hidden2")
 
 最后，我们进行**维度合并**（multi-dim → flatten）的操作：
 
-```
-合并维度
+```python
+# 合并维度
 x = rearrange(x, "... heads hidden2 -> ... (heads hidden2)")
 ```
 
@@ -483,8 +480,8 @@ Percy 在课上解释说："bf16 牺牲了精度来换取范围。对于深度�
     *   **E4M3**：4位指数，3位尾数（精度稍高，范围稍小）。
     *   **E5M2**：5位指数，2位尾数（范围稍大，精度更低）。
 *   **优点**：极致的显存压缩和计算吞吐量。
-*   **硬件限制**：仅在 NVIDIA H100 及更新的架构（配合 Transformer Engine）上才被原生支持。
-*   **炼丹用途**：目前主要用于**推理阶段的量化 (Quantization)**。虽然理论上可以用于训练（H100 支持），但由于精度极低，训练极不稳定，属于比较前沿的研究领域。
+*   **硬件限制**：在 NVIDIA GPU 中，从 Hopper（H100）和 Ada Lovelace（如 RTX 4090、L40S）架构开始原生支持 FP8 矩阵乘法，后续的 Blackwell 架构同样支持（训练中通常配合 Transformer Engine 等库使用）。
+*   **炼丹用途**：既广泛用于推理量化，也已成功应用于超大规模预训练。通过细粒度分块缩放（fine-grained scaling）与关键算子高精度累积等混合精度框架，FP8 已能稳定训练数千亿参数模型（如 DeepSeek-V3 相对 BF16 基线的相对损失误差始终低于 0.25%）。
 
 \
 
@@ -492,12 +489,12 @@ Percy 在课上解释说："bf16 牺牲了精度来换取范围。对于深度�
 
 > 在深度学习中，我们通常不关心小数点后第10位的精确度（精度），但非常关心能否表示非常大或非常小的数（动态范围）。FP16 的指数位太少，导致训练中经常出现 `NaN` 或 `0`（下溢）。BF16 截断了 FP32 的尾数，保留了指数位，因此它能表示的数值范围与 FP32 一样大，极大地提升了训练稳定性。
 
-4. FP4 / NVFP4（4 位浮点）
+5. FP4 / NVFP4（4 位浮点）
 
 2025 年，NVIDIA 开发了 [NVFP4](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/)，每个值仅 4 bits！
 
-**可表示的 16 个值（只有这么多可能值，因为 2⁴ = 16）**：
-`-6, -4, -3, -2, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2, 3, 4, 6`
+**可表示的 16 种编码（因为 $2^4 = 16$，采用 E2M1 格式，对应 15 个不同数值，包含 `-0.0` 和 `+0.0` 两个有符号零）**：
+`-6, -4, -3, -2, -1.5, -1.0, -0.5, -0.0, +0.0, 0.5, 1.0, 1.5, 2, 3, 4, 6`
 
 Percy 在课上强调了一个关键细节：**NVFP4 不是单纯每个值都只有 4 比特的动态范围**。"如果你天真地只用这 16 个值，是无法有效训练的。实际上每个值拥有 4 比特的自由度，但数据被划分成 **block**（块），每个块有一个共享的缩放因子（scale factor），可以整体放大或缩小。这样单个值实际拥有超过 4 比特的动态范围，但相邻值之间的比值仍然受限于 4 比特。"
 
@@ -518,9 +515,9 @@ Percy 也提到，fp4 这些底层精度操作实际上是在 NVIDIA 的软件�
 
 ### 4.2 张量在内存中的存储机制
 
-你有没有思考过一个问题，在 pytorch 中张量到底在底层是如何存储的呢？实际上，在早期的 pytorch 版本中，张量在一台机器上的存储，占用了两部分内存，一个内存储存了这个张量的形状（size）、步长（stride）、数据类型（dtype）等元数据信息，我们把这一部分称之为头信息区（Tensor）；另一个内存储存的就是真正的数据，我们称为存储区 （Storage）。但是将“存储区”作为一个独立的、可公开访问的对象，其带来的复杂性和潜在风险，远大于它为用户提供的一些灵活性。
+你有没有思考过一个问题，在 PyTorch 中张量到底在底层是如何存储的呢？实际上，一个 PyTorch 张量由两部分组成：一部分保存了张量的形状（size）、步长（stride）、数据类型（dtype）和偏移量（storage offset）等**元数据**；另一部分是存放实际字节数据的连续一维**存储区（Storage）**。
 
-因此，在现在的 pytorch 版本中，PyTorch 的设计者们选择将这一层实现细节进行封装，让 Tensor 对象本身成为一个集成了“**指针+元数据**”的单一实体。这意味着一个张量本身并不直接“包含”数据，而是指向一块连续的内存区域，并附带一套规则（元数据），告诉程序如何根据你请求的索引去这块内存里找到对应的数据。让我们定义一个4x4的二维张量作为例子：
+多个张量（例如各种视图）可以共享同一块底层存储区，并可通过公开 API `tensor.untyped_storage()` 访问（PyTorch 2.x 弃用的只是按数据类型区分的旧 `TypedStorage` 类，保留了统一的 `torch.UntypedStorage`）。这意味着一个张量本身并不直接“包含”数据，而是指向一块连续的内存区域，并附带一套元数据规则，告诉程序如何根据你请求的索引去这块内存里找到对应的数据。让我们定义一个4x4的二维张量作为例子：
 
 ```
 x = torch.tensor([
@@ -640,8 +637,8 @@ assert x.device == torch.device("cpu")
 
 接下来，让我们通过几个例子让你对 FLOPs 和 FLOP/s 有一个直观认识：
 
-- GPT-3 (2020年)：训练耗时约 $3.14 \times 10^{23}$ FLOPs [文章](https://lambda.ai/blog/demystifying-gpt-3)
-- GPT-4 (2023年)：据推测训练耗时约 $2 \times 10^{25}$ FLOPs [文章](https://patmcguinness.substack.com/p/gpt-4-details-revealed)
+- GPT-3 (2020年)：训练计算量约 $3.14 \times 10^{23}$ FLOPs [文章](https://lambda.ai/blog/demystifying-gpt-3)
+- GPT-4 (2023年)：据推测训练计算量约 $2 \times 10^{25}$ FLOPs [文章](https://patmcguinness.substack.com/p/gpt-4-details-revealed)
 - 政策背景：美国曾有一项行政命令，要求任何训练FLOPs超过 1 × 10²⁶ 的基础模型必须向政府报告（该命令已于2025年被撤销）
 - NVIDIA A100：峰值性能为 312 TFLOP/s (即 $3.12 × 10^{14}$ FLOP/s) [官方手册](https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-nvidia-us-2188504-web.pdf)
 - NVIDIA H100：峰值性能为 1979 TFLOP/s，但这通常是在启用“稀疏性”（sparsity）的情况下。对于密集矩阵乘法，其性能约为一半，即 989.5 TFLOP/s [官方手册](https://resources.nvidia.com/en-us-tensor-core/nvidia-tensor-core-gpu-datasheet)
@@ -740,7 +737,7 @@ $$ \text{MFU} = \frac{\text{实测 FLOPS}}{\text{硬件理论峰值 FLOPS}} $$
 *   MFU >= 0.5：被认为是相当不错的性能
 *   MFU 接近 1.0：非常难达到，因为硬件不可能100%满负荷运转，总会有内存访问、数据传输等开销
 
-> 注意：这个公式**忽略了通信和系统开销**，只关注纯粹的计算效率。
+> 注意：MFU 的分子只计模型前向 + 反向所需的有效 FLOPs（不含激活重计算等额外开销），而分母对应的实测耗时包含了访存、通信和系统开销——因此这些开销会直接拉低 MFU。本节测的是单卡单个矩阵乘法，不涉及多卡通信；在实际分布式训练中，通信往往是拉低 MFU 的主要因素之一。
 
 接下来我们在 bfloat16 上计算一下 MFU：
 
@@ -771,17 +768,17 @@ bf16_mfu = bf16_actual_flop_per_sec / bf16_promised_flop_per_sec
 我们继续以一个简单的线性模型为例：
 
 ```
-y = 0.5 * (x * w - 5)²
+y = 0.5 * (x · w - 5)²
 ```
 
 这里，x 是输入数据，w 是模型参数，y 是损失值。
 
 前向传播代码:
 
-```
+```python
 x = torch.tensor([1., 2, 3]) # 输入数据，不需要计算梯度
 w = torch.tensor([1., 1, 1], requires_grad=True) # 模型参数，需要计算梯度
-pred_y = x @ w # 预测值（矩阵乘法）
+pred_y = x @ w # 预测值（向量点积）
 loss = 0.5 * (pred_y - 5).pow(2) # 计算损失值
 ```
 
@@ -789,21 +786,21 @@ requires_grad=True 这个参数它告诉 PyTorch “请为这个张量 w 构建�
 
 反向传播代码：
 
-```
+```python
 loss.backward() # 触发反向传播
-assert loss.grad is None # 损失值 loss 本身是一个标量，它没有“上游”的梯度，所以它的 .grad 属性是 None
+assert loss.grad is None # loss 是由运算产生的非叶子张量（non-leaf tensor），PyTorch 默认不保存非叶子张量的 .grad（若调用 loss.retain_grad()，其梯度为 1.0）
 assert pred_y.grad is None # 中间变量 pred_y 默认情况下也不会保存梯度，除非你显式地调用 pred_y.retain_grad()
 assert x.grad is None # 因为 x 在创建时没有设置 requires_grad=True，所以它不会被追踪，其 .grad 也为 None
-assert torch.equal(w.grad, torch.tensor([1, 2, 3])) # 验证模型参数 w 的梯度是否计算正确
+assert torch.equal(w.grad, torch.tensor([1., 2, 3])) # 验证模型参数 w 的梯度是否计算正确
 ```
 
 调用 loss.backward() 后，PyTorch 会从 loss 开始，沿着计算图回溯，自动计算出每个需要梯度的张量的梯度。
 
 **计算反向传播（梯度）所需的浮点运算次数**
 
-我们首先回顾 3.4.1 中定义的 定义的线性模型，并将其扩展为一个简单的两层的线性模型：
+我们首先回顾 5.1 中定义的线性模型，并将其扩展为一个简单的两层线性模型：
 
-```
+```python
 if torch.cuda.is_available():
     B = 16384  # Number of points
     D = 32768  # Dimension
@@ -817,7 +814,7 @@ x = torch.ones(B, D, device=device)
 w1 = torch.randn(D, D, device=device, requires_grad=True)
 w2 = torch.randn(D, K, device=device, requires_grad=True)
 
-Model: x --w1--> h1 --w2--> h2 -> loss
+# Model: x --w1--> h1 --w2--> h2 -> loss
 h1 = x @ w1 # 第一层：输入x乘以权重w1得到隐状态h1
 h2 = h1 @ w2 # 第二层：h1乘以权重w2得到输出h2
 loss = h2.pow(2).mean()  # 计算损失（均方误差）
@@ -876,7 +873,7 @@ $$
 
 这并不影响 6× 规则的成立。关键在于：一层完整的反向传播本应包含两个矩阵乘法，分别计算“权重梯度”和“输入梯度”，二者的计算量都等于该层前向；只要该层输入要求梯度，这两个矩阵乘法都会执行，该层反向就是 2× 前向。第二层正是如此：前向 `2*B*D*K`，反向（$w_2.grad + h_1.grad$）共 `4*B*D*K`，恰好 2 倍。第一层因为输入是数据、不求梯度，省掉了“输入梯度”这一步，故只算 1× 前向；但在真实的多层网络中，首层只占总参数的 $O(1/L)$，可忽略，所以整体上“训练一次 ≈ 6 × 数据点数量 × 参数数量”依然成立。
 
-通过上述计算，我们得出了一个普适性的结论：在深度学习中，**训练一次（前向+反向）的总 FLOPs 约等于 6 倍的“数据点数量 × 参数数量”**。这个结论也是我们在 3.1 中估算公式的由来。
+通过上述计算，我们得出了一个普适性的结论：在深度学习中，**训练一次（前向+反向）的总 FLOPs 约等于 6 倍的“数据点数量 × 参数数量”**。这个结论也是我们在 2.1 中估算公式的由来。
 
 ## 6 模型构建与训练基础
 
@@ -903,9 +900,9 @@ x = nn.Parameter(torch.randn(input_dim)) # 输入向量
 output = x @ w # 输出向量
 ```
 
-当 input_dim = 16384 时，输出值的大小约为 18.9，这是一个非常大的数值。这种大数值会逐层放大，导致梯度爆炸（gradient explosion），使训练过程变得极不稳定，甚至无法收敛。
+当 input_dim = 16384 时，输出每个元素的方差为 16384、标准差高达 $\sqrt{16384} = 128$（典型量级随 $\sqrt{\text{input\_dim}}$ 增长）。这种大数值会逐层放大，导致梯度爆炸（gradient explosion），使训练过程变得极不稳定，甚至无法收敛。
 
-为了克服这个问题，我们需要一种对输入维度 input_dim 不敏感的初始化方法。解决方法是使用 **Xavier初始化**([paper](https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf) [stackexchange社区](https://ai.stackexchange.com/questions/30491/is-there-a-proper-initialization-technique-for-the-weight-matrices-in-multi-head))。通过除以 $\sqrt{\text{输入维度}}$ 来缩放权重，保持数值稳定性。
+为了克服这个问题，我们需要一种对输入维度 input_dim 不敏感的初始化方法。解决方法是通过除以 $\sqrt{\text{输入维度}}$（$\sigma = 1/\sqrt{d_{\text{in}}}$，常称 **LeCun 初始化**）来缩放权重，保持数值稳定性；这与同时兼顾输入与输出维度的 **Xavier 初始化**（$\sigma = \sqrt{2/(d_{\text{in}} + d_{\text{out}})}$，[paper](https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf) [stackexchange社区](https://ai.stackexchange.com/questions/30491/is-there-a-proper-initialization-technique-for-the-weight-matrices-in-multi-head)）思路一致，在 $d_{\text{in}} = d_{\text{out}}$ 时二者完全等价。
 
 ```python
 w = nn.Parameter(torch.randn(input_dim, output_dim) / np.sqrt(input_dim))
@@ -913,12 +910,13 @@ w = nn.Parameter(torch.randn(input_dim, output_dim) / np.sqrt(input_dim))
 
 经过缩放后，输出 output 的每个元素的值变得稳定在一个较小的范围内，不再随 input_dim 增长。
 
-即使使用了 Xavier 初始化，由于正态分布的尾部是无界的，仍然存在产生极端值（outliers）的可能性。解决方案是使用**截断正态分布（truncated normal distribution）**，将生成的随机数限制在一个合理的范围内（如 [-3, 3]）。
+即使使用了上述缩放初始化，由于正态分布的尾部是无界的，仍然存在产生极端值（outliers）的可能性。解决方案是使用**截断正态分布（truncated normal distribution）**，将生成的随机数限制在 $\pm 3$ 个标准差以内（即 $[-3\sigma, 3\sigma]$，注意 `trunc_normal_` 的 `a`、`b` 是绝对截断边界而非标准差倍数）。
 
-```
+```python
+std = 1 / np.sqrt(input_dim)
 w = nn.Parameter(nn.init.trunc_normal_(torch.empty(input_dim, output_dim), 
-                                      std=1 / np.sqrt(input_dim), 
-                                      a=-3, b=3))
+                                      std=std, 
+                                      a=-3 * std, b=3 * std))
 ```
 
 ### 6.2 使用 pytorch 自定义模型
@@ -933,7 +931,7 @@ num_layers = 2
 model = Cruncher(dim=D, num_layers=num_layers)
 ```
 
-Cruncher 类将多个 Linear 层组合在一起，形成一个更深的网络。在 __init__ 方法中，使用 nn.ModuleList 创建一个包含 num_layers 个 Linear 层的列表。每个 Linear 层的输入和输出维度都是 dim，这意味着它们是“恒等”变换，但内部的权重是可学习的。
+Cruncher 类将多个 Linear 层组合在一起，形成一个更深的网络。在 __init__ 方法中，使用 nn.ModuleList 创建一个包含 num_layers 个 Linear 层的列表。每个 Linear 层的输入和输出维度都是 dim，即保持特征维度不变的线性变换，内部权重都是可学习的。
 
 ```
 class Cruncher(nn.Module):
@@ -971,7 +969,7 @@ class Linear(nn.Module):
         return x @ self.weight
 ```
 
-**检查模型参数**。使用 model.state_dict() 将返回一个字典，包含了模型中所有可学习参数（nn.Parameter）的名称和值
+**检查模型参数**。使用 model.state_dict() 将返回一个字典，包含模型中所有可学习参数（nn.Parameter）以及持久化缓冲区（persistent buffers，如 BatchNorm 的运行均值/方差；本例未注册缓冲区，因此仅含可学习参数；若只需遍历可学习参数可使用 `model.named_parameters()`）的名称和值
 
 ```
 param_sizes = [
@@ -1010,7 +1008,7 @@ assert y.size() == torch.Size([B])
 - 参数初始化：模型权重通常从随机分布（如正态分布）中采样。
 - Dropout：训练时随机“关闭”一部分神经元。
 - 数据排序：数据加载器通常会打乱数据顺序。
-- 其他：如数据增强、优化器中的动量等。
+- 其他：如随机数据增强（Random Augmentation）、GPU 并行归约（如原子加）带来的非确定性等。
 
 这些随机性会导致每次运行代码时得到不同的结果，这在调试和比较不同模型时是一个巨大的障碍。为了确保实验的可靠性和可比性，我们需要让程序的行为是确定性的（Deterministic）。
 
@@ -1045,21 +1043,21 @@ import random
 random.seed(seed)
 ```
 
-> 关键提示：虽然你也可以为每个随机源设置不同的种子（例如，固定初始化但允许数据变化），但在大多数情况下，为了确保完全的可重现性，最简单、最安全的做法就是将这三个种子都设为同一个值。
+> 关键提示：虽然你也可以为每个随机源设置不同的种子（例如，固定初始化但允许数据变化），但在大多数情况下，最简单的做法是将这三个种子都设为同一个值。需注意：仅设置随机种子在 GPU 上仍不能保证完全确定性，若需严格复现，还需开启确定性算法（如 `torch.use_deterministic_algorithms(True)`、`torch.backends.cudnn.deterministic = True`、`torch.backends.cudnn.benchmark = False`），且跨硬件平台或 PyTorch 版本仍无法保证逐比特一致。
 
 ### 6.4 数据加载
 
-在语言建模中，输入数据通常是经过分词器（tokenizer）处理后的整数序列。例如，句子 "Hello world" 可能被编码为 [1, 2]。为了方便处理，这些整数序列通常会被保存为 NumPy 数组文件（.npy 格式）。
+在语言建模中，输入数据通常是经过分词器（tokenizer）处理后的整数序列。例如，句子 "Hello world" 可能被编码为 [1, 2]。为了方便按字节偏移直接映射，这些整数序列常被保存为不含文件头的原始二进制文件（如 `.bin`；若通过 `np.save` 保存为带文件头的标准 `.npy` 文件，则应使用 `np.load("data.npy", mmap_mode="r")` 映射，不能直接用 `np.memmap` 按原始字节读取，否则会把 `.npy` 文件头误读为 token ID）。
 
-```
+```python
 orig_data = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], dtype=np.int32)
-orig_data.tofile("data.npy") # 将数组保存到文件
+orig_data.tofile("data.bin") # 将数组以原始二进制形式保存到文件
 ```
 
 对于像 LLaMA 这样高达 2.8TB 的超大数据集，不可能将其全部加载到内存中。解决方案是使用 `numpy.memmap` 创建一个“内存映射”对象。
 
-```
-data = np.memmap("data.npy", dtype=np.int32) # 创建内存映射
+```python
+data = np.memmap("data.bin", dtype=np.int32, mode="r") # 以只读方式创建内存映射
 assert np.array_equal(data, orig_data) # 验证加载的数据是否正确
 ```
 
@@ -1079,13 +1077,13 @@ assert x.size() == torch.Size([B, L]) # 验证输出张量的形状
 接下来，我们详细看下`get_batch` 函数的内部处理逻辑：
 
 ```python
-def get_batch(data: np.array, batch_size: int, sequence_length: int, device: str) -> torch.Tensor:
-    # 随机采样起始位置
-    start_indices = torch.randint(len(data) - sequence_length, (batch_size,)) # 使用 torch.randint 在 [0, len(data) - sequence_length] 范围内随机生成 batch_size 个起始索引。这样可以确保每个序列都能完整地从数据中截取出来，不会越界
+def get_batch(data: np.ndarray, batch_size: int, sequence_length: int, device: str) -> torch.Tensor:
+    # 随机采样起始位置（torch.randint 上界为开区间，故 +1 以覆盖闭区间 [0, len(data) - sequence_length]）
+    start_indices = torch.randint(len(data) - sequence_length + 1, (batch_size,))
     assert start_indices.size() == torch.Size([batch_size]) # 断言验证了生成的索引数量正确
 
     # 根据起始索引提取数据
-    x = torch.tensor([data[start:start + sequence_length] for start in start_indices]) # 遍历 start_indices 中的每一个起始位置 start，从 data 中切片出长度为 sequence_length 的子序列。最后将这些子序列转换成一个 PyTorch 张量 x，其形状为 (batch_size, sequence_length)
+    x = torch.from_numpy(np.stack([data[start:start + sequence_length] for start in start_indices])) # 形状为 (batch_size, sequence_length)
     assert x.size() == torch.Size([batch_size, sequence_length])
 
     # 固定内存（Pinned Memory）优化
@@ -1093,7 +1091,8 @@ def get_batch(data: np.array, batch_size: int, sequence_length: int, device: str
         x = x.pin_memory()
 
     # 异步数据传输
-    x = x.to(device, non_blocking=True) 
+    x = x.to(device, non_blocking=True)
+    return x
 ```
 
 这个函数的核心功能是从一个巨大的一维数组 data 中随机抽取 batch_size 个序列，每个序列长度为 sequence_length。
@@ -1105,7 +1104,7 @@ def get_batch(data: np.array, batch_size: int, sequence_length: int, device: str
 - sequence_length: 每个序列的长度。
 - device: 目标设备（如 "cuda:0" 或 "cpu"）。
 
-**固定内存（Pinned Memory）优化**：默认情况下 CPU 上的张量存储在“分页内存”（paged memory）中。当需要将数据从 CPU 传输到 GPU 时，操作系统必须先将数据复制到一个“非分页”的内存区域，然后再通过 PCIe 总线发送给 GPU。这个过程是同步的，会阻塞当前进程。通过调用 `.pin_memory()`，我们可以将 CPU 张量显式地标记为“固定”，这意味着它的物理内存地址是固定的，不会被操作系统换出到磁盘。这使得 GPU 驱动程序可以直接访问这块内存，无需额外的拷贝步骤。
+**固定内存（Pinned Memory）优化**：默认情况下 CPU 上的张量存储在“可分页内存”（pageable memory）中。当需要将其传输到 GPU 时，CUDA 驱动必须先在主机端分配一块临时的锁页（pinned）缓冲区并完成一次拷贝，再通过 DMA 经 PCIe 总线发送给 GPU，且无法真正异步。调用 `.pin_memory()` 会分配一块锁页内存并将张量拷贝进去（物理页锁定、不会被操作系统换出到磁盘），使后续 `.to(device, non_blocking=True)` 可由 GPU 通过 DMA 直接异步读取；在实际训练中通常由 DataLoader 等后台线程提前完成锁页拷贝，从而与 GPU 计算重叠。
 
 **异步传输**：设置 non_blocking=True 参数，这告诉 PyTorch 数据传输可以在后台异步进行，不会阻塞当前的 Python 线程
 
@@ -1130,8 +1129,11 @@ def get_batch(data: np.array, batch_size: int, sequence_length: int, device: str
 
 我们以 AdaGrad 为例（虽然现在常用 AdamW，但原理类似）。优化器不仅要更新参数，还要记住每个参数的历史梯度信息（状态）。
 
-```
+```python
 class AdaGrad(torch.optim.Optimizer):
+    def __init__(self, params, lr: float = 0.01):
+        super().__init__(params, dict(lr=lr))
+
     def step(self):
         for group in self.param_groups:
             for p in group['params']:
@@ -1286,7 +1288,7 @@ def train(name: str, get_batch,
           B: int, num_train_steps: int, lr: float):
 
     # 初始化模型和优化器
-    model = Cruncher(dim=D, num_layers=0).to(get_device())
+    model = Cruncher(dim=D, num_layers=num_layers).to(get_device())
     optimizer = SGD(model.parameters(), lr=lr)
 
     # 主训练循环
@@ -1332,9 +1334,9 @@ def train(name: str, get_batch,
 
 为了能够完整地恢复训练，检查点必须包含所有必要的状态信息。主要包括两个核心部分：
 
-- 模型参数：这是模型的核心，包含了所有可学习权重（nn.Parameter）的当前值。通过 model.state_dict() 可以获取一个字典，其中键是参数名称，值是对应的张量数据。
+- 模型状态：这是模型的核心，通过 `model.state_dict()` 可获取一个包含所有可学习权重（`nn.Parameter`）与持久化缓冲区（persistent buffers）名称及对应张量的字典。
 - 优化器状态 (optimizer.state_dict())：这是很多人容易忽略但极其关键的部分。优化器（如 Adam、AdaGrad）不仅存储了当前的学习率，还维护着一些内部状态变量。例如：
-    - Adam：存储了动量（momentum）和方差（variance）的移动平均值。
+    - Adam：存储了梯度的一阶矩（动量，梯度的指数移动平均）和二阶矩（梯度平方的指数移动平均，即未中心化方差）。
     - AdaGrad：存储了历史梯度平方的累加和。
 
 如果只保存了模型参数而没有保存优化器状态，那么在恢复训练时，优化器会从零开始，这会导致训练过程不连续，性能下降，甚至可能无法收敛。
@@ -1375,27 +1377,30 @@ loaded_checkpoint = torch.load("model_checkpoint.pt")
 
 **解决方案**：混合精度训练 [(Mixed Precision Training, 2017)](https://arxiv.org/pdf/1710.03740.pdf)
 
-解决方案是采用混合精度策略。默认使用 float32，确保关键部分的计算精度。在可能的情况下使用 {bfloat16, fp8}，利用其高效的内存和计算特性。如下给出一个经典的混合精度训练方案：
+混合精度训练的核心是在**前向与反向传播的矩阵乘法（GEMM）及中间激活值**中使用低精度（FP16 / BF16 / FP8）以加速计算并减少激活显存，而在**参数更新与优化器状态**中保留 FP32 以保证数值稳定性。实践中常见两种存储布局：
 
-- 前向传播（Forward Pass）：使用 bfloat16 或 fp8。这包括所有中间激活值（activations）。因为激活值通常不需要极高的精度，使用低精度可以显著节省内存。
-- 其余部分：使用 float32。这包括模型参数（parameters）、梯度（gradients）以及优化器状态（optimizer states）。这些是训练的核心，需要更高的精度来保证数值稳定性和收敛性。
+- **经典混合精度方案（Micikevicius et al., 2017；Megatron / DeepSpeed 等）**：权重、激活值与梯度均以 FP16/BF16 存储并参与前向与反向计算，同时维护一份 **FP32 主权重副本（Master Weights）** 与 FP32 优化器状态用于参数更新（混合精度 Adam 约占 $2 + 2 + 12 = 16$ 字节/参数；使用 FP16 时需配合 Loss Scaling）。
+- **PyTorch AMP（`autocast`）默认方式**：模型参数、最终累积梯度与优化器状态保持 FP32，仅在前向与反向的矩阵乘等安全算子中自动转为 BF16/FP16 计算，并以低精度保存中间激活值。
 
-> 核心思想：将低精度用于“消耗大但对精度要求不高”的部分（激活值），将高精度用于“对精度敏感”的部分（参数和梯度）。
+> 核心思想：将低精度用于占绝大部分计算量与激活显存的前向/反向核心算子（矩阵乘、激活值），将高精度用于对微小更新敏感的主权重与优化器状态。
 
 **自动实现混合精度训练的工具**
 
 这里我们介绍两个主要的工具库，它们可以自动化地实现混合精度训练：
 
-- PyTorch 的 AMP 库 (Automatic Mixed Precision)：PyTorch 提供了自动混合精度（AMP）库，会自动将安全的操作（如矩阵乘法）转为 bf16，将危险操作（如 exp、softmax）保留为 fp32：
+- PyTorch 的 AMP 库 (Automatic Mixed Precision)：PyTorch 提供了自动混合精度（AMP）库，会自动将名单内的安全算子（如矩阵乘法）转为 bf16，将对精度敏感的算子（如 exp、softmax）保留为 fp32；不在名单内的算子（如 `torch.zeros` 等创建函数）不会改变 dtype：
 
 ```python
+x = torch.randn(4, 8, device="cuda")
+w = torch.randn(8, 16, device="cuda")
 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-    x = torch.zeros(4, 8)  # 自动以 bf16 创建
+    y = x @ w                            # matmul 在 autocast 名单内：y.dtype == torch.bfloat16
+    z = torch.zeros(4, 8, device="cuda") # 不在名单内：仍保持默认的 torch.float32
 ```
 
 > 参考：[PyTorch AMP 文档](https://pytorch.org/docs/stable/amp.html)
 
-- NVIDIA Transformer Engine：这是一个专门针对 Transformer 模型优化的库，它支持在矩阵乘法等核心操作中使用 FP8 精度。目标是实现全链路的 FP8 训练，即在整个训练过程中都使用 FP8，以达到极致的性能和效率。- [FP8-LM: Training FP8 Large Language Models](https://arxiv.org/pdf/2310.18313)
+- NVIDIA Transformer Engine：这是一个专门针对 Transformer 模型优化的库，支持在 Hopper、Ada 和 Blackwell GPU 上对线性层矩阵乘法（及部分注意力计算）使用 FP8 精度，而归一化、Softmax、主权重与优化器状态仍保持更高精度（BF16/FP16/FP32）以保证收敛；学术界也提出了面向 FP8 混合精度训练的框架（如微软的 [FP8-LM: Training FP8 Large Language Models](https://arxiv.org/pdf/2310.18313)，进一步将梯度与一阶优化器状态压缩到 FP8，同时保留 FP16 主权重与二阶矩）。
 
 ## 7 算术强度与 Roofline 分析
 
@@ -1425,7 +1430,7 @@ Percy 画了一张卡通图来简化 GPU 的工作模型：
 
 ### 7.2 ReLU 的算术强度分析
 
-以一个简单的 ReLU 操作为例（1024 × 1024 维的 bf16 向量）：
+以一个简单的 ReLU 操作为例（$1024 \times 1024$，共 $n = 2^{20} \approx 10^6$ 个元素的 bf16 张量）：
 
 **内存移动（Bytes）**：
 
@@ -1461,7 +1466,7 @@ Percy 画了一张卡通图来简化 GPU 的工作模型：
 
 ### 7.4 一系列操作的算术强度对比
 
-Percy 带领大家逐一分析了几个常见操作的算术强度：
+Percy 带领大家逐一分析了几个常见操作的算术强度（下表统一以 **bf16**、维度参数 **$n = 1024$** 为例：向量操作长度为 $n$，矩阵-向量乘和矩阵-矩阵乘的矩阵尺寸均为 $n \times n$）：
 
 | 操作 | FLOPs | Bytes | 算术强度 | 瓶颈 |
 |------|-------|-------|----------|------|
@@ -1492,18 +1497,18 @@ Roofline 图直观地展示了算术强度与性能的关系：
 
 - **X 轴**：算术强度（每个"切片"对应一个特定算法）
 - **Y 轴**：实际达到的 FLOP/s
-- **每条分段线性曲线**：一个特定的硬件平台（H100、B200 等）
+- **两条分段线性曲线**：同一峰值算力下、两种不同内存带宽（$BW_1 < BW_2$）对应的理论性能上限（更一般地，一条 Roofline 折线对应一种“峰值算力 + 内存带宽”硬件配置；带宽越高，斜线越靠上、拐点越靠左）
 - **转折点（kink）**：该硬件的加速器强度——转折点左侧是 memory-bound 区域（斜率上升），右侧是 compute-bound 区域（水平天花板）
 
 Percy 解释："如果你的操作在转折点左侧，说明算术强度不够高，实际 FLOPs 远低于硬件的峰值能力。只有当算术强度超过转折点，你才能接近峰值 FLOP/s。"
 
-**MFU 与 Roofline 的关系**：
+**单个算子利用率上限与 Roofline 的关系**：
 
 ```
-MFU = min(1, 算术强度 / 加速器强度)
+单个算子的理论算力利用率上限：实际 FLOP/s / 峰值 FLOP/s ≤ min(1, 算术强度 / 加速器强度)
 ```
 
-这就是 MFU 通常只有 0.5 左右的原因——很多操作的算术强度低于加速器强度，导致 GPU 的计算单元在"空转等待数据"。
+这也是端到端训练 MFU 通常只有 0.5 左右的重要原因之一——虽然矩阵乘法本身往往是 compute-bound，但大量算术强度很低的逐元素操作（归一化、激活函数、残差相加、注意力 Softmax 等）以及多卡通信会消耗可观时间，使计算单元处于等待状态。
 
 有学生问：如果大部分操作都是 memory-bound，为什么 GPU 不设计更好的内存带宽？Percy 回答："也许等你了解 GPU 的更多工作原理后我们可以讨论。如果你有更好的硬件设计方案，你应该告诉 Jensen（黄仁勋）。"
 
@@ -1518,7 +1523,7 @@ MFU = min(1, 算术强度 / 加速器强度)
 Percy 特别指出：
 
 - **训练时**：输入是整个序列，相当于矩阵乘法。处理一个序列的所有 token 的矩阵乘法有很高的算术强度，是 **compute-bound**。
-- **推理时**：逐 token 生成，相当于**矩阵-向量乘**（一个 vector 和一个 matrix 做点积）。如前面分析，矩阵-向量乘是 **memory-bound**。
+- **推理的解码阶段（Decode）**：小批次下逐 token 生成，每个权重矩阵仅作用于单个 token 向量，相当于**矩阵-向量乘**，算术强度很低，是 **memory-bound**（注：推理的预填充阶段 Prefill 会并行处理整个输入提示词序列，仍为矩阵-矩阵乘，属于 compute-bound）。
 
 "这解释了为什么推理的 MFU 远低于训练：你不是在喂饱计算单元，而是在等待数据从 HBM 搬过来。"
 
@@ -1547,7 +1552,7 @@ Percy 特别指出：
 - [PyTorch AMP Documentation](https://pytorch.org/docs/stable/amp.html) — PyTorch 自动混合精度文档
 - [CS336 Course Website](https://cs336.stanford.edu/)
 - [NVIDIA H100 的白皮书](https://www.nvidia.com/en-sg/data-center/h100/)
-- [PyTorch docs/zh on tensors](https://docs/zh.pytorch.org/docs/zh/stable/tensors.html)
+- [PyTorch docs on tensors](https://pytorch.org/docs/stable/tensors.html)
 - [DeepSeek V3.2 on HuggingFace](https://huggingface.co/deepseek-ai/DeepSeek-V3.2?show_file_info=model.safetensors.index.json)
 - [Wikipedia — Single-precision floating-point format](https://en.wikipedia.org/wiki/Single-precision_floating-point_format)
 - [Wikipedia — Half-precision floating-point format](https://en.wikipedia.org/wiki/Half-precision_floating-point_format)
