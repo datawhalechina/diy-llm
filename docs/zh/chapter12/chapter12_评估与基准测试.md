@@ -52,8 +52,8 @@ Allen AI 在 [OLMo-2-32B 技术博客](https://allenai.org/blog/olmo2-32B) 中�
 国内代表体系包括上海人工智能实验室 2023 年 8 月推出的 OpenCompass（图 5），以及源于 2019 年 10 月 CLUE 社区的独立测评机构 [SuperCLUE](https://superclueai.com/homepage)（图 6）。
 
 <div align="center">
-  <img src="./images/12-5-上海人工智能实验室opencompass.png" alt="不同模型在思南 OpenCompass 网站上的性能排行榜" width="800">
-  <p><em>图 5. 不同模型在思南 OpenCompass 网站上的性能排行榜</em></p>
+  <img src="./images/12-5-上海人工智能实验室opencompass.png" alt="不同模型在司南 OpenCompass 网站上的性能排行榜" width="800">
+  <p><em>图 5. 不同模型在司南 OpenCompass 网站上的性能排行榜</em></p>
 </div>
 
 <div align="center">
@@ -63,7 +63,7 @@ Allen AI 在 [OLMo-2-32B 技术博客](https://allenai.org/blog/olmo2-32B) 中�
 
 ### 2.2 成本与性价比
 
-能力之外，吞吐速度与推理成本直接决定选型。[Artificial Analysis](https://artificialanalysis.ai/) 综合追踪智能、速度与价格（图 7），并在图 8 将智能指数与**运行整套基准的总成本**对照，以绿色象限标出高性价比的**帕累托前沿**：
+能力之外，吞吐速度与推理成本直接决定选型。[Artificial Analysis](https://artificialanalysis.ai/) 综合追踪智能、速度与价格（图 7），并在图 8 将智能指数与**运行整套基准的总成本**对照——图中左上方非支配模型构成的包络线对应性能–成本的**帕累托前沿**，绿色阴影区域则标出高智能、低成本的“最具吸引力象限”（Most attractive quadrant）：
 
 - **总成本口径**：计入每 token 单价及含思考过程的输出量；o3、GPT-5.1 (high) 等顶级推理模型虽强但开销高昂，部分中游模型性价比更优。
 - **智能指数**：聚合 10 项测试——MMLU-Pro、GPQA Diamond、Humanity's Last Exam、LiveCodeBench、SciCode、AIME 2025、IFBench、AA-LCR、Terminal-Bench Hard 与 𝜏²-Bench Telecom。
