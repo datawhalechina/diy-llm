@@ -66,6 +66,8 @@
 
 **Step3 划分验证集**：保留少量未参与训练的语料（如 `99:1`），用于评估编码效率与平均 token 长度。
 
+<a id="22-预分词阶段"></a>
+
 ### 2.2 预分词阶段
 
 **Step1 选择切分策略**：预分词负责将原始文本切分为可统计、可合并的基础单元（注：SentencePiece 等框架将标准化与预分词内置，无需外部显式执行），常见策略有三类：
@@ -447,6 +449,8 @@ print(f"IDs:{encoded_ids}")
 
 前文涉及的语料脱敏、编码底层、四类分词粒度对比与字节级 BPE 实现，均可通过下方 7 组渐进式代码实验复现（正文展示核心片段，折叠区为完整可运行脚本）。
 
+<a id="51-附录1数据脱敏处理示例"></a>
+
 ### 5.1 附录1：数据脱敏处理示例
 
 本示例结合正则规则与命名实体识别（Named Entity Recognition，NER），采用“**高确定性正则优先 + NER 语义兜底**”的分层流水线实现文本脱敏（核心编排与高确定性规则如下）：
@@ -654,6 +658,8 @@ if __name__ == "__main__":
 
 [数据脱敏处理完整代码](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter2/de_identified_data_processing.py)
 
+<a id="52-附录2基于unicode的划分策略"></a>
+
 ### 5.2 附录2：基于Unicode的划分策略
 
 核心逻辑是一次线性扫描：结合汉字码点区间、`isdigit()`/`isalpha()` 与 `unicodedata.category` 将字符归入 `CJK / DIGIT / ALPHA / PUNCT / OTHER` 五类，相邻同类合并，遇类别切换即切出新片段：
@@ -748,6 +754,8 @@ if __name__ == "__main__":
 
 </details>
 
+<a id="53-附录3字符分词器"></a>
+
 ### 5.3 附录3：字符分词器
 
 字符分词器直接利用 `ord()` 与 `chr()` 在字符和 Unicode 码点之间无损互转，无需维护额外词表；压缩率统一按 `原始 UTF-8 字节数 / token 数量` 计算：
@@ -818,6 +826,8 @@ if __name__ == "__main__":
 ```
 
 </details>
+
+<a id="54-附录4bpe字符级字节级的分词器效果对比"></a>
 
 ### 5.4 附录4：BPE、字符级、字节级的分词器效果对比
 
@@ -1008,6 +1018,8 @@ if __name__ == "__main__":
 
 [BPE、字符级、字节级的分词器效果对比](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter2/BPE_character_byte_level_word_segmentation_Comparison.py)
 
+<a id="55-附录5词级分词器"></a>
+
 ### 5.5 附录5：词级分词器
 
 词级分词器使用 `regex` 的 Unicode 类别正则切出完整词块，并维护 `word2id` / `id2word` 双向词表；遇到词表外片段时统一回退为 `-1`（解码显示 `<UNK>`）：
@@ -1123,6 +1135,8 @@ if __name__ == "__main__":
 ```
 
 </details>
+
+<a id="56-附录6bpe分词器简易训练"></a>
 
 ### 5.6 附录6：BPE分词器简易训练
 
@@ -1251,6 +1265,8 @@ if __name__ == "__main__":
 ```
 
 </details>
+
+<a id="57-附录7deepseek风格的tokenizer简易实现示例"></a>
 
 ### 5.7 附录7：DeepSeek风格的Tokenizer简易实现示例
 
