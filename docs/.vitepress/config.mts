@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitepress'
+import { codeFoldPlugin } from './plugins/codeFold'
 
 const enNav = [
   {
@@ -158,6 +159,9 @@ export default defineConfig({
     theme: {
       light: 'github-light',
       dark: 'github-dark',
+    },
+    config(md) {
+      codeFoldPlugin(md, { threshold: 15 })
     },
   },
   themeConfig: {

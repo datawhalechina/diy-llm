@@ -317,3 +317,135 @@ html {
   transform: translateY(-2px);
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
+
+
+/* ========== 构建时代码块折叠样式 ========== */
+.vp-doc details.vp-code-fold {
+  margin: 16px 0;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background-color: var(--vp-code-block-bg);
+  overflow: hidden;
+  transition: border-color 0.2s ease;
+}
+
+.vp-doc details.vp-code-fold:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.vp-doc details.vp-code-fold > summary.vp-code-fold-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  background-color: var(--vp-c-bg-soft);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--vp-c-text-2);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.vp-doc details.vp-code-fold > summary.vp-code-fold-summary::-webkit-details-marker {
+  display: none;
+}
+
+.vp-doc details.vp-code-fold > summary.vp-code-fold-summary:hover {
+  background-color: var(--vp-c-default-soft);
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc details.vp-code-fold[open] > summary.vp-code-fold-summary {
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+
+.vp-doc .vp-code-fold-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vp-doc .vp-code-fold-chevron {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.2s ease;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.vp-doc details.vp-code-fold[open] .vp-code-fold-chevron {
+  transform: rotate(45deg);
+}
+
+.vp-doc .vp-code-fold-lang {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background-color: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+  font-family: var(--vp-font-family-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.vp-doc .vp-code-fold-title {
+  color: var(--vp-c-text-1);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vp-doc .vp-code-fold-lines {
+  color: var(--vp-c-text-3);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.vp-doc .vp-code-fold-action {
+  color: var(--vp-c-brand-1);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.vp-doc details.vp-code-fold[open] .vp-code-fold-expand {
+  display: none;
+}
+
+.vp-doc details.vp-code-fold:not([open]) .vp-code-fold-collapse {
+  display: none;
+}
+
+.vp-doc .vp-code-fold-body > div[class*='language-'] {
+  margin: 0 !important;
+  border-radius: 0 !important;
+}
+
+/* 语言标签已在折叠标题栏展示，隐藏内部重复标签（保留 DOM 节点以兼容内置复制按钮） */
+.vp-doc .vp-code-fold-body > div[class*='language-'] > span.lang {
+  display: none;
+}
+
+@media print {
+  .vp-doc details.vp-code-fold {
+    break-inside: auto;
+    border-color: #d0d7de;
+  }
+
+  .vp-doc .vp-code-fold-chevron,
+  .vp-doc .vp-code-fold-action {
+    display: none !important;
+  }
+}
