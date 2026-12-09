@@ -2,8 +2,6 @@
 
 Transformer 由 Google 于 2017 年在 [《Attention Is All You Need》](https://arxiv.org/abs/1706.03762) 中提出，它摒弃 RNN 与 CNN，完全基于**自注意力机制**（Self-Attention）实现序列并行计算与长距离依赖建模。
 
-> **本章主线**：**现代 LLM 为何从原始 Transformer 演化成今天的标准配方？** 本章先确立 2017 年原始架构基线，再逐一剖析核心组件演进（**归一化**防深层梯度失控 → **无偏置 FFN / 门控激活与串行结构**提表征效率 → **RoPE** 编码相对位置 → **GQA / MLA / 混合与稀疏注意力**降 KV 开销与破 $O(L^2)$ 瓶颈），继而提炼**维度与超参数配比规律**（$d_{\text{ff}}$、头维与深宽权衡、词表与正则），最终落脚于**大规模训练稳定性机制**（z-loss / QK-Norm / Soft-clipping）。
-
 ## 1 本章学习目标
 
 - **原始架构基线**：快速回顾 2017 年标准 Transformer 的核心组件与数学形式。
@@ -864,7 +862,7 @@ NVIDIA 团队（Rybakov et al., 2024）训练 **0.2T tokens**（困惑度 95% CI
 
 ### 6.1 课程总结
 
-回望本章主线，现代 LLM 对 2017 年原始 Transformer 的改造是一条清晰的“架构—配比—稳定”闭环：
+回顾全章，现代 LLM 对 2017 年原始 Transformer 的改造是一条清晰的“架构—配比—稳定”闭环：
 
 1. **核心组件演进**：以 **Pre-LN / Peri-LN / 重排后归一化 + RMSNorm** 守住干净残差流与访存效率；以 **无偏置 FFN + SwiGLU/GeGLU + 串行 Block** 强化表征能力；以 **RoPE / P-RoPE** 将相对位置嵌入注意力内积；以 **GQA / 局部+全局交替 / MLA / DSA·CSA·HCA** 攻克 KV Cache 与 $O(L^2)$ 瓶颈。
 2. **维度与正则配比**：遵循 $d_{\text{ff}} \approx 4\times$（非 GLU）或 $\frac{8}{3}\times$（GLU）、头总维 $\approx d_{\text{model}}$、宽深比数十至百、词表随规模与多语言扩容、预训练去 Dropout 而保留权重衰减优化动力学的经验法则。
