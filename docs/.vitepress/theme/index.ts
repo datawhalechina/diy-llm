@@ -77,16 +77,16 @@ export default {
       },
     })
 
-    // 打印或导出 PDF 时自动展开所有已折叠的代码块，打印完成后恢复原状态
+    // 打印或导出 PDF 时自动展开所有已折叠的代码块（含手动 details），打印完成后恢复原状态
     const handleBeforePrint = () => {
-      document.querySelectorAll<HTMLDetailsElement>('details.vp-code-fold:not([open])').forEach((el) => {
+      document.querySelectorAll<HTMLDetailsElement>('.vp-doc details:not([open])').forEach((el) => {
         el.setAttribute('data-print-opened', '1')
         el.open = true
       })
     }
 
     const handleAfterPrint = () => {
-      document.querySelectorAll<HTMLDetailsElement>('details.vp-code-fold[data-print-opened="1"]').forEach((el) => {
+      document.querySelectorAll<HTMLDetailsElement>('.vp-doc details[data-print-opened="1"]').forEach((el) => {
         el.open = false
         el.removeAttribute('data-print-opened')
       })

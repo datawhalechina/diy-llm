@@ -161,7 +161,7 @@ export default defineConfig({
       dark: 'github-dark',
     },
     config(md) {
-      codeFoldPlugin(md, { threshold: 15 })
+      codeFoldPlugin(md, { threshold: 0 })
     },
   },
   themeConfig: {

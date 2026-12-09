@@ -1,21 +1,23 @@
 import type MarkdownIt from 'markdown-it'
 
 export interface CodeFoldOptions {
-  /** Fold code blocks whose line count strictly exceeds this threshold. Default: 15 */
+  /** Fold code blocks whose line count strictly exceeds this threshold. Default: 0 (fold all code blocks). */
   threshold?: number
-  /** Normalized language identifiers excluded from automatic folding (e.g. ASCII diagrams, Mermaid). */
-  ignoreLangs?: string[]
+  /** Normalized language identifiers never treated as code unless content looks like code or `fold` is specified. */
+  nonCodeLangs?: string[]
+  /** Automatically detect and fold unlabeled or `text` blocks whose content is code/pseudocode. Default: true */
+  detectUntaggedCode?: boolean
 }
 
-const DEFAULT_IGNORE_LANGS = new Set([
+const ALWAYS_SKIP_LANGS = new Set(['mermaid', 'math'])
+
+const DEFAULT_NON_CODE_LANGS = new Set([
   '',
   'text',
   'txt',
   'plain',
   'plaintext',
   'ascii',
-  'mermaid',
-  'math',
 ])
 
 const LANG_DISPLAY_NAMES: Record<string, string> = {
@@ -57,6 +59,30 @@ const LANG_DISPLAY_NAMES: Record<string, string> = {
   diff: 'Diff',
 }
 
+// Box-drawing characters indicate ASCII architecture diagrams or directory trees.
+const BOX_DRAWING_RE = /[\u2500-\u257f]/
+
+// Strong Python / C++ / Shell syntax indicators for unlabeled fences (e.g. legacy ``` blocks).
+const PYTHON_CODE_RE =
+  /(?:^\s*(?:def\s+\w+\s*\(|class\s+\w+|import\s+\w+|from\s+[\w.]+\s+import\b|for\s+\w+(?:\s*,\s*\w+)*\s+in\b|while\s+.+:|return\b|assert\b|try\s*:|except\b|with\s+.+:|@[\w.]+)|(?:\b(?:torch|np|nn|F|einops|optimizer|checkpoint|loaded_checkpoint)\.\w+)|^\s*[a-zA-Z_]\w*\s*=\s*(?:\[|\{|(?:einsum|rearrange|reduce|[a-zA-Z]+_[a-zA-Z0-9_]+)\s*\()|^\s*(?:print|seed|orig_data|data|model|loss|x|y|B|D|L)\s*(?::[^=\n]+)?=)/m
+
+// Pseudocode indicators (e.g. FlashAttention algorithm blocks tagged as `text` or unlabeled).
+const PSEUDOCODE_RE =
+  /(?:^\s*for\s+each\b|^\s*#include\b|^\s*__global__\b|(?:^\s*#\s*\S+[\s\S]*?(?:^\s*[\w[\]]+\s*=|^\s*for\s+))|^\s*[\w{}[\]]+\s*=\s*(?:rowmax|max|softmax|exp|sum)\s*\()/m
+
+function detectUntaggedKind(content: string): 'python' | 'pseudocode' | null {
+  if (!content.trim() || BOX_DRAWING_RE.test(content)) {
+    return null
+  }
+  if (PYTHON_CODE_RE.test(content)) {
+    return 'python'
+  }
+  if (PSEUDOCODE_RE.test(content)) {
+    return 'pseudocode'
+  }
+  return null
+}
+
 function escapeHtml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -80,9 +106,13 @@ function extractLang(info: string): string {
     .toLowerCase()
 }
 
-function formatLangLabel(lang: string): string {
-  if (!lang) return 'Code'
-  return LANG_DISPLAY_NAMES[lang] ?? lang.toUpperCase()
+function formatLangLabel(lang: string, detectedKind: 'python' | 'pseudocode' | null, isEn: boolean): string {
+  if (lang && !DEFAULT_NON_CODE_LANGS.has(lang)) {
+    return LANG_DISPLAY_NAMES[lang] ?? lang.toUpperCase()
+  }
+  if (detectedKind === 'python') return 'Python'
+  if (detectedKind === 'pseudocode') return isEn ? 'Pseudocode' : '伪代码'
+  return isEn ? 'Code' : '代码'
 }
 
 function isEnglishPage(env: Record<string, unknown> | undefined): boolean {
@@ -133,7 +163,7 @@ interface ParsedMeta {
  * Parse optional per-block directives from the fence info string:
  * - `no-fold` / `nofold`: opt out of automatic folding
  * - `open`: render folded card expanded by default
- * - `fold`: force folding even when under the line threshold
+ * - `fold`: force folding even for plain text / diagram blocks
  * - `[Custom Title]`: optional title displayed in the fold header
  */
 function parseFoldMeta(rawInfo: string): ParsedMeta {
@@ -183,15 +213,16 @@ function parseFoldMeta(rawInfo: string): ParsedMeta {
 }
 
 /**
- * VitePress build-time markdown-it plugin that automatically wraps long fenced code
+ * VitePress build-time markdown-it plugin that automatically wraps fenced code
  * blocks in a native `<details class="vp-code-fold">` collapsible container without
  * modifying any source Markdown files.
  */
 export function codeFoldPlugin(md: MarkdownIt, userOptions: CodeFoldOptions = {}): void {
-  const threshold = userOptions.threshold ?? 15
-  const ignoreLangs = userOptions.ignoreLangs
-    ? new Set(userOptions.ignoreLangs.map((l) => l.toLowerCase()))
-    : DEFAULT_IGNORE_LANGS
+  const threshold = userOptions.threshold ?? 0
+  const detectUntaggedCode = userOptions.detectUntaggedCode ?? true
+  const nonCodeLangs = userOptions.nonCodeLangs
+    ? new Set(userOptions.nonCodeLangs.map((l) => l.toLowerCase()))
+    : DEFAULT_NON_CODE_LANGS
 
   const defaultFence = md.renderer.rules.fence
   if (!defaultFence) return
@@ -208,12 +239,7 @@ export function codeFoldPlugin(md: MarkdownIt, userOptions: CodeFoldOptions = {}
     // Render with VitePress's full built-in fence pipeline (Shiki, copy button, line highlights, etc.).
     const rendered = defaultFence(tokens, idx, options, env, self)
 
-    if (noFold || isInsideExcludedContainer(tokens, idx)) {
-      return rendered
-    }
-
-    // Never fold Mermaid diagrams (they render as SVG charts, not code).
-    if (lang === 'mermaid') {
+    if (noFold || ALWAYS_SKIP_LANGS.has(lang) || isInsideExcludedContainer(tokens, idx)) {
       return rendered
     }
 
@@ -224,14 +250,17 @@ export function codeFoldPlugin(md: MarkdownIt, userOptions: CodeFoldOptions = {}
       lineCount = (rendered.match(/<span class="line"/g) ?? []).length
     }
 
-    const isIgnoredLang = ignoreLangs.has(lang)
-    const shouldFold = forceFold || (!isIgnoredLang && lineCount > threshold)
+    const isNonCodeLang = nonCodeLangs.has(lang)
+    const detectedKind = isNonCodeLang && detectUntaggedCode ? detectUntaggedKind(trimmedContent) : null
+    const isCodeBlock = !isNonCodeLang || detectedKind !== null
+
+    const shouldFold = forceFold || (isCodeBlock && lineCount > threshold)
     if (!shouldFold) {
       return rendered
     }
 
     const isEn = isEnglishPage(env as Record<string, unknown> | undefined)
-    const langLabel = escapeHtml(formatLangLabel(lang))
+    const langLabel = escapeHtml(formatLangLabel(lang, detectedKind, isEn))
     const titleHtml = customTitle
       ? `<span class="vp-code-fold-title">${escapeHtml(customTitle)}</span>`
       : ''
