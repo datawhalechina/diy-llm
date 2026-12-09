@@ -2,8 +2,6 @@
 
 [第 6 章](../chapter6/chapter6_第六章GPU和GPU相关的优化.md)讲解了 GPU 架构、执行模型、分层内存与常见优化原理。本章聚焦工程落地，学习如何量化性能、定位瓶颈，并用 CUDA、Triton 与 `torch.compile` 实现并验证优化。
 
-> **本章主线**：围绕**“如何把第 6 章的 GPU 优化原理落地成可验证的高性能内核”**展开——先速览硬件编程约束（Bank Conflict、延迟隐藏、寄存器占用率），再建立**先测量、后优化**的工具链（Benchmarking 端到端耗时 → PyTorch Profiler 算子归因 → Nsight Systems 全链路时间线），随后以 **GeLU 算子融合**为统一标尺横向实战（手工 PyTorch `8.1 ms` → 原生 PyTorch `1.1 ms` → 手写 CUDA `~1.8 ms` → Triton 块级编程 `1.73–1.85 ms` → `torch.compile` `1.47 ms`），最后提炼工程选型原则。
-
 ## 1 本章学习目标
 
 学习完本章，应能掌握以下内容：
