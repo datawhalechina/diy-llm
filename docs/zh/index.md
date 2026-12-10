@@ -73,7 +73,7 @@
 | 章节 | 关键内容 | 配套作业 | 状态 |
 |------|----------|----------|------|
 | [前言](前言.md) | 项目由来、背景及学习建议 | - | ✅ |
-| [第1章 工具使用](chapter1) | W&B 使用与实验追踪 | - | 📝 |
+| [第1章 工具使用](chapter1/wandb使用介绍.md) | W&B 使用与实验追踪 | - | 📝 |
 | [第2章 分词器](chapter2/chapter2_分词器.md) | 分词器原理与 BPE 实现 | [作业1](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment1-basics/) | ✅ |
 | [第3章 PyTorch 与资源核算](chapter3/chapter3_pytorch与资源核算.md) | 训练原语、算力/显存估算 | - | ✅ |
 | [第4章 语言模型架构与训练细节](chapter4/chapter4_第四章语言模型架构和训练的技术细节.md) | Transformer 架构与训练要点 | [作业1](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment1-basics/) | ✅ |
