@@ -19,6 +19,7 @@
     <a href="https://datawhalechina.github.io/diy-llm/en/"><img src="https://img.shields.io/badge/Read_Online-0969da?style=for-the-badge" alt="Read Online"></a>
     <a href="https://github.com/datawhalechina/diy-llm/releases/latest/"><img src="https://img.shields.io/badge/PDF_Notes-2ea44f?style=for-the-badge" alt="PDF Notes"></a>
     <a href="https://github.com/datawhalechina/diy-llm/tree/main/coursework"><img src="https://img.shields.io/badge/Assignment_Code-f59e0b?style=for-the-badge" alt="Assignment Code"></a>
+    <a href="https://www.bilibili.com/video/BV1pBW96JEvp/"><img src="https://img.shields.io/badge/Companion_Video-fb7299?style=for-the-badge&logo=bilibili&logoColor=white" alt="Companion Video"></a>
   </p>
   <h3>📚 大模型是怎样炼成的 · How Large Language Models Are Forged</h3>
   <p><em>From tokenizers, data, and training to systems optimization, inference, alignment, evaluation, and multimodal models: the full pipeline of building an LLM, connected into one knowledge system.</em></p>
@@ -171,6 +172,7 @@ A PDF edition is available for offline reading and printing. To discourage unaut
 - **Repository**: https://github.com/datawhalechina/diy-llm
 - **Read online**: https://datawhalechina.github.io/diy-llm/en/
 - **Course notes PDF**: https://github.com/datawhalechina/diy-llm/releases/latest/
+- **Companion video (Chinese)**: [Bilibili](https://www.bilibili.com/video/BV1pBW96JEvp/) | [Xiaohongshu](https://www.xiaohongshu.com/discovery/item/6b16910f000000001600b351?source=webshare&xhsshare=pc_web&xsec_token=YBa1y0FN9OllLCoGEG3IMrEYHbde01r_0CpzbIBr5b0t0=&xsec_source=pc_share)
 - **Original course website (current · Spring 2026)**: https://cs336.stanford.edu/
 - **Original course website (archive · Spring 2025, the edition this project was first based on)**: https://cs336.stanford.edu/spring2025/
 - **Original course repository**: https://github.com/stanford-cs336/lectures/tree/main
