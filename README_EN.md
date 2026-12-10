@@ -78,7 +78,7 @@ This course does not stop at "understanding the concepts": for each stage, you e
 | Chapter | Key Topics | Assignment | Status |
 |---------|------------|------------|--------|
 | [Foreword](docs/en/Foreword.md) | Project background, learning path, and prerequisites | - | ✅ |
-| [Chapter 1: Tools](docs/en/chapter1/) | W&B experiment tracking, hyperparameter search, and visualization dashboards | - | 📝 |
+| [Chapter 1: Tools](docs/en/chapter1/) · [SwanLab (中文)](docs/zh/chapter1/swanlab使用介绍.md) | W&B experiment tracking, hyperparameter search, and visualization dashboards; SwanLab guide for local/offline tracking (Chinese only) | - | 📝 |
 | [Chapter 2: Tokenizers](docs/en/chapter2/chapter2_Tokenizer.md) | BPE, Unicode normalization, and implementing tokenizer training from scratch | [Assignment 1](coursework/assignment1-basics/) | ✅ |
 | [Chapter 3: PyTorch and Resource Accounting](docs/en/chapter3/chapter3_PyTorch_and_Resource_Accounting.md) | Mixed-precision training, gradient accumulation, FLOPs, and memory estimation | - | ✅ |
 | [Chapter 4: Language Model Architecture and Training Details](docs/en/chapter4/chapter4_Architecture_and_Training_Details.md) | RoPE, RMSNorm, SwiGLU, AdamW, Pre-Norm vs. Post-Norm, and learning-rate schedules | [Assignment 1](coursework/assignment1-basics/) | ✅ |

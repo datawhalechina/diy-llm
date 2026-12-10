@@ -73,7 +73,10 @@ const zhNav = [
     text: '基础必学',
     items: [
       { text: '前言', link: '/前言' },
-      { text: '工具使用', link: '/chapter1/wandb使用介绍' },
+      { text: '工具使用', items: [
+        { text: 'W&B 使用介绍', link: '/chapter1/wandb使用介绍' },
+        { text: 'SwanLab 使用介绍', link: '/chapter1/swanlab使用介绍' },
+      ]},
       { text: '分词器', link: '/chapter2/chapter2_分词器' },
       { text: 'PyTorch与资源核算', link: '/chapter3/chapter3_pytorch与资源核算' },
       { text: '架构与细节', link: '/chapter4/chapter4_第四章语言模型架构和训练的技术细节' },
@@ -113,6 +116,7 @@ const zhSidebar = {
       items: [
         { text: '前言', link: '/前言' },
         { text: '第1章 工具使用', link: '/chapter1/wandb使用介绍' },
+        { text: '第1章 工具使用（SwanLab）', link: '/chapter1/swanlab使用介绍' },
         { text: '第2章 分词器', link: '/chapter2/chapter2_分词器' },
         { text: '第3章 PyTorch 与资源核算', link: '/chapter3/chapter3_pytorch与资源核算' },
         { text: '第4章 语言模型架构与训练细节', link: '/chapter4/chapter4_第四章语言模型架构和训练的技术细节' },

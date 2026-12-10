@@ -67,7 +67,7 @@ This course does not stop at "understanding the concepts": for each stage, you e
 | Chapter | Key Content | Assignment | Status |
 |------|----------|----------|------|
 | [Foreword](Foreword.md) | Project background, learning roadmap, prerequisites | - | ✅ |
-| [Ch1 Tooling](chapter1/wandb_usage_guide.md) | W&B experiment tracking, hyperparameter search | - | ✅ |
+| [Ch1 Tooling](chapter1/wandb_usage_guide.md) · [SwanLab (中文)](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter1/swanlab使用介绍.md) | W&B experiment tracking, hyperparameter search; SwanLab local/offline guide (Chinese only) | - | ✅ |
 | [Ch2 Tokenizer](chapter2/chapter2_Tokenizer.md) | BPE algorithm, Unicode normalization, tokenizer training | [HW1](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment1-basics/) | ✅ |
 | [Ch3 PyTorch & Resource Accounting](chapter3/chapter3_PyTorch_and_Resource_Accounting.md) | Mixed precision, gradient accumulation, FLOPs/memory estimation | - | ✅ |
 | [Ch4 Architecture & Training Details](chapter4/chapter4_Architecture_and_Training_Details.md) | RoPE, RMSNorm, SwiGLU, AdamW, learning rate schedules | [HW1](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment1-basics/) | ✅ |

@@ -78,7 +78,7 @@
 | 章节 | 关键内容 | 配套作业 | 状态 |
 |------|----------|----------|------|
 | [前言](docs/zh/前言.md) | 项目背景、学习路线、前置知识 | - | ✅ |
-| [第1章 工具使用](docs/zh/chapter1) | W&B 实验追踪、超参数搜索、可视化面板 | - | 📝 |
+| [第1章 工具使用](docs/zh/chapter1/wandb使用介绍.md)<br>[SwanLab 使用介绍](docs/zh/chapter1/swanlab使用介绍.md) | W&B 实验追踪、SwanLab 本地与离线实验记录、超参数搜索、可视化面板 | - | 📝 |
 | [第2章 分词器](docs/zh/chapter2/chapter2_分词器.md) | BPE 算法原理、Unicode 规范化、手写 tokenizer 训练代码 | [作业1](coursework/assignment1-basics/) | ✅ |
 | [第3章 PyTorch 与资源核算](docs/zh/chapter3/chapter3_pytorch与资源核算.md) | 混合精度训练、梯度累积、FLOPs/显存估算 | - | ✅ |
 | [第4章 语言模型架构与训练细节](docs/zh/chapter4/chapter4_第四章语言模型架构和训练的技术细节.md) | RoPE、RMSNorm、SwiGLU、AdamW、Pre-Norm vs Post-Norm、学习率调度 | [作业1](coursework/assignment1-basics/) | ✅ |
