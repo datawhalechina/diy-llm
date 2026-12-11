@@ -43,11 +43,12 @@ class EC_MoE(nn.Module):
         scores_T = gate_scores.transpose(0, 1)  # [E, B*L]
         topk_scores, topk_idx = scores_T.topk(min(self.k, B_total), dim=-1)
 
-        # dispatch table (token→expert权重)
-        dispatch_weights = x.new_zeros((B_total, self.num_experts))
-        for e in range(self.num_experts):
-            for t_idx, s in zip(topk_idx[e].tolist(), topk_scores[e].tolist()):
-                dispatch_weights[t_idx, e] = s
+        # dispatch table (token→expert权重)，使用可微 scatter 保留路由器反向传播计算图
+        dispatch_weights = (
+            x.new_zeros((self.num_experts, B_total))
+            .scatter(1, topk_idx, topk_scores)
+            .transpose(0, 1)
+        )
 
         # 可视化路由
         if verbose and tokens is not None:
@@ -71,13 +72,15 @@ class EC_MoE(nn.Module):
 
         if len(unused_indices) == 0:
             print("所有token都被至少1个专家处理。")
-        else:
+        elif tokens is not None:
             printed_chars = set()
             for idx in unused_indices:
                 ch = tokens[idx]
                 if ch not in printed_chars:
                     printed_chars.add(ch)
                     print(f"Token {idx}: '{ch}'")
+        else:
+            print(f"未被处理的 token 索引: {unused_indices}")
 
         # 计算专家输出
         out = torch.zeros_like(x)
