@@ -148,7 +148,7 @@ if __name__ == "__main__":
 
     print("\n=== 结论 ===")
     print("1️⃣ 字节级：无压缩，最稳定")
-    print("2️⃣ 字符号级：用UTF-8字符压缩（中文/emoji更明显）")
+    print("2️⃣ 字符级：用UTF-8字符压缩（中文/emoji更明显）")
     print("3️⃣ BPE：通过学习高频子串，实现真正“数据驱动压缩”")
 
     if bpe_ratio > char_ratio:

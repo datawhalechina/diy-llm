@@ -1,574 +1,97 @@
 # 第 2 章 分词器
 
-分词器（tokenizer）常被视为大语言模型（LLM）的一部分，但实际上它有着相对独立的设计与训练流程。
+大语言模型（LLM）无法直接处理原始文本，只能计算离散数字。**分词器（tokenizer）**作为独立预训练并固定的前置模块，将文本切分为可复用的词元（token）并映射为整数 ID，作为模型的输入接口。
 
-一个直观的理解方式是：**模型并不直接“读懂文字”，它只能处理数字**。而分词器做的事情，就是把原始文本切分成一个个词元（token），并将这些片段映射为对应的数字ID，供模型后续计算使用。可以用一个例子来理解：
-
-模型的工作方式可以类比为一条“自动化快递处理流水线”，其中的tokenizer更像是一个**带有经验规则的智能分拣与打包中心**。我们可以想象这样一个场景——
-
-我们需要寄一个混合物品的“快递”，即是一堆经常重复出现的组合（就像语言中反复出现的词、词根、子词），但“快递公司”的运输系统（大语言模型）有一个限制——不理解具体物品，只认识 ID编号 ，而且更倾向于处理出现的标准物件（token），于是，在进入运输系统之前，会有一个更“聪明”的分拣中心（tokenizer）把这些**重复组合拆解并转换成系统唯一识别的ID序列**：
-
-- **拆分物品（文本切分）：** 不是随便乱拆，而是尝试找到“经常一起出现的组合”，比如“火锅”不会拆成“火 + 锅”，因为它作为整体更常见；
-- **复用已有包装（子词建模）：** 如果某个大件不常见，就拆成常见的小件组合，比如“超导材料”可能拆成“超导 + 材料”；
-- **动态决定颗粒度（关键点）：** `常见的组合 → 打包成一个整体，罕见的组合 → 拆成多个小块`，这其实就是BPE、WordPiece等tokenizer在做的事情；
-- **统一编号（token ID）：** 每种“标准件”都会被分配一个固定编号；
-- **输出编号序列（token序列）：** 最终交给模型处理的是一串编号，而不是原始文本。
-
-**这个例子背后的关键点是：**
-
-- **分词算法不是唯一的**：不同的分词算法（如BPE、WordPiece）会出现不同的划分结果；
-- **分词器会影响模型能力**：token划分得太“碎片化”或太“笼统”，都会影响表达效率和泛化能力；
-- **它是独立优化的模块**：通常先在大规模文本上训练词表（vocab），再**固定下来供模型使用**。
-
-*注：以划分`incredible`为例——`['i','n','cr','e','dible']`就过于”碎片化“了，`['incredible']`过于”笼统“，理想的划分是`['in','credible']`这样能在不同单词中复用，既控制了token总数，又提升了embedding的映射能力。*
-
-> 一句话总结——**LLM负责“理解和生成”，而tokenizer负责“把语言变成模型能理解、可复用的结构”。**
+切分粒度是分词器设计的核心权衡：高频组合保持完整以缩短序列，罕见词拆分为可复用的子词片段。例如 `incredible` 切分为 `['in', 'credible']`，既避免了 `['i', 'n', 'cr', 'e', 'dible']` 的过度碎片化，也避免了整词存储导致的词表膨胀。
 
 <div align="center">
   <img src="./images/2-1-分词器与LLM.png" alt="分词器与LLM" width="800">
   <p><em>图 1. 分词器与LLM</em></p>
 </div>
 
-> 需要注意的是，这一过程不仅是简单的编码转换，更隐含了一种模型对“世界的切分“策略：模型最终“看到”的基本单位，可能是字符、词，或更常见的子词片段编码。这种表示方式将直接影响序列长度、信息密度以及语义的组合方式，从而进一步影响模型的训练效率、表现能力。
-
 ---
 
 ## 1 本章学习目标
 
-在进入具体分析之前，我们先明确本节的关注重点。本节将围绕分词器这一看似简单、但对LLM行为有深远影响的模块展开，主要包括：
+要回答“文本如何变成模型可计算的整数 ID”，需沿编码底层、算法原理、粒度权衡与工业实现展开，本章学习目标如下：
 
-- 理解4个分词算法（如BPE、WordPiece...）的基本原理与训练流程。
-- 分析基于不同分词算法实现tokenizer的区别，以及BPE流行的原因。
-- 结合实际工具（如DeepSeek的相关实现）动手使用分词器。
+- 掌握常见分词算法（BPE、WordPiece、Unigram）与 SentencePiece 框架的核心机制与训练流程。
+- 辨析字/字节/词/子词四类切分粒度对序列长度、词表规模与模型能力的影响，理解 BPE 成为主流的原因。
+- 结合 DeepSeek 官方分词器与可运行代码，拆解现代字节级 BPE 的工程落地细节。
 
-相比“如何使用”，本节更关注一个更根本的问题：
-
-> **分词器究竟在解决什么问题？我们又该如何设计一个*好的*分词器？**
-
-**围绕这一核心问题，可以从以下几个层面逐步展开：**
-
-- 分词器如何从数据中被“学习”出来，不同分词算法（如BPE、Unigram LM...）的核心思想是什么？
-- 不同分词策略（不同的切分方式）如何影响模型的能力，并进一步影响语义建模与组合能力？
-- 分词器在实际工程中如何落地？
-
-*在学习开始之前，我们可以先来看看一下[分词器](https://tiktokenizer.vercel.app/?model=gpt-4-1106-preview)。接着我们带着这几个问题，开始进入分词器的学习！*
+*正式开始前，可先通过[分词器](https://tiktokenizer.vercel.app/?model=gpt-4-1106-preview)在线工具直观体验切分效果。*
 
 ## 2 训练分词器
 
-虽然分词器常被当作模型的一部分，但它其实是提前单独准备好的：先对原始文本做一些清洗和整理，然后通过统计方法或子词规则，总结出一套`词元 → 数字编号`对应表（也就是词表，vocab）。之后，任何输入文本都会按照这张表，被转换成一串不再是人类能读的文字，而是一段段离散的数字序列。
+文本进入模型前，需先通过独立训练的分词器建立从原始字符/字节到整数 ID 的映射；本节从语料准备与 **Unicode / UTF-8 编码底层**出发，拆解完整的四步训练流程：
 
-```
-训练一个用于现代大型语言模型的分词器可以拆成四步：准备语料 → 初始化基础单元(不同的分词算法，可省略) → 统计并迭代合并 → 输出产物并用于编码、解码。
-```
+> **四步训练流程**：准备语料 → 初始化基础单元（不同算法可省略） → 统计并迭代合并 → 输出产物并用于编码、解码。
 
 <div align="center">
   <img src="./images/2-2-分词器训练流程.png" alt="分词器训练流程" width="800">
   <p><em>图 2. 分词器训练流程</em></p>
 </div>
 
+> 注：图 2 步骤 3 中的“基于阈值合并 / 贝叶斯准则”仅为示意性概括；实际主流算法中，BPE/WordPiece 按频次或似然增益贪心合并，Unigram 则通过 EM 迭代与似然损失剪枝收缩词表。
+
 ### 2.1 准备语料
 
-**Step1** &emsp;在准备语料阶段，应尽量收集覆盖目标应用场景的多样化文本，以便训练出的词表对下游任务具有良好泛化能力：
+**Step1 收集并均衡语料**：语料应覆盖目标场景的多文体（小说、论文、代码）与多语言。若原始分布严重失衡（如下表），高频语言会主导统计合并，导致低资源语言严重碎片化：
 
-   - 准备不同类型的文本信息比如小说、散文、诗歌等不同描述风格的信息；
-   - 多种语言的文本信息比如中文、英文、韩语、法语等。
+| 语言 | 语料量 | 原始占比 |
+| :--- | :---: | :---: |
+| 中文 | **200 GB** | **54.8%** |
+| 英文 | 150 GB | 41.1% |
+| 法语 | 10 GB | 2.7% |
+| 韩文 | **5 GB** | **1.4%** |
 
-多语言或混合语料场景中，应统计各语言占比，并评估是否对低资源语言进行过采样或定向保留，避免词表被高频语言主导。否则，语料类型与语言分布不均衡会加剧低资源语言的`token碎片化`，可能会降低其任务性能。例如准备一种可以支持四种语言的分词器，这里假设提前收集到的原始未经过处理的各语言原始语料占比如下：
+对此需对高资源语言下采样、低资源语言过采样，调至目标配比（如 `中文:英文:法语:韩文 = 4:4:1:1`）后再训练词表。
 
-| 语言 | 语料量 |
-| --- | --- |
-| 中文 | 200 GB |
-| 英文 | 150 GB |
-| 法语 | 10 GB |
-| 韩文 | 5 GB |
+**Step2 清洗、标准化与脱敏**：去除乱码与无关元数据、统一字符编码，并完成合规检查与敏感信息脱敏。
 
-> 这是一个典型的多语言语料不平衡场景。若将上述语料不经处理直接混合训练分词器，其统计过程会被中文和英文主导，导致法语与韩文的常见字串在合并阶段难以进入高频统计，从而无法占据足够的词表空间，最终在`vocab`中会出现大量被切得过碎的`token`，形成严重碎片化，下游LLM在法语与韩文任务上会因此表现显著劣化。
+**代码实现：基于正则与 NER 的数据脱敏示例**
 
-因此，在准备语料时，需要先按语言统计语料占比，并根据目标能力设定合理的采样策略。例如将语料比例调整为`中文:英文:法语:韩文=4:4:1:1`或者`采用完全均衡策略`。通过对高资源语言下采样或对低资源语言过采样、增强，可以获得更符合目标分布的训练语料。
-
-**Step2** &emsp;对原始文本进行清洗和标准化是必须的步骤，包含去除或屏蔽无关元数据、修正或删除乱码与非法字符、统一字符编码，以及对带有敏感信息或隐私的语料要提前进行脱敏处理与合规检查，明确哪些信息不可用于训练并记录数据来源与许可。
-
-**[根据NER技术进行数据脱敏处理的示例](#51-附录1数据脱敏处理示例)的输出分析**
-
-处理前
-
-> 小明的邮箱是test111@gmail.com，电话是13312311111，现在居住于重庆两江新区的xxx小区。
-
-脱敏后
-
-> [NAME]的邮箱是[EMAIL]，电话是[PHONE]，现在居住于[PLACE]。
-
-如果句子中出现姓名、电话号码、住址等敏感信息，需要进行脱敏处理。**通常在数据处理流程中，会优先处理高确定性的信息（例如电话号码、邮箱等）以排除干扰，随后再处理姓名等非标准信息，从而降低因表达不规范或格式多样而导致的总体漏检风险**。
-
-值得注意的是，数据脱敏不仅是出于隐私保护与合规要求，同时也有助于提升下游文本建模与分词过程的稳定性。像姓名、电话号码、身份证号等高基数的信息，如果直接保留在语料中，往往会以近似唯一的形式出现。这类信息在统计上属于低频甚至单次出现的噪声，会干扰分词算法（如BPE、Unigram）在学习高频token结构时的统计效率。
-
-> 这样可以**有效降低语料中无效的多样性**，使分词器更专注于建模具有统计规律的语言模式，从而提升词表的利用效率、一致性。*从香农信息论的角度来看，数据脱敏可以视为一种结构化的去噪过程——通过压缩或减少高熵但低语义价值的信号（如具体身份信息），提高语料中有效信号的占比，可以协助LLM在后面的训练过程更倾向于学习可复用的语义结构，而非记忆偶然出现的实例细节。*
-
-*Tips：高熵是指在给定上下文条件下，概率分布相对分散，从而具有较高的不确定性和预测困难度较高。*
-
-而下游任务本身需要识别真实实体（如信息抽取等），过度脱敏会削弱训练信号。因此需要在**保护隐私**与**保留关键语义信息**之间进行合理的策略选择与权衡。
-
-**Step3** &emsp;建议保留一小部分未参与训练的验证语料比如训练集:验证集＝99:1，用来在训练过程中评估分词器对真实文本的编码效率与平均token长度等统计指标。
-
-### 2.2 预分词阶段
-
-**Step1**&emsp;预分词的主要任务是将原始文本切分成可统计、可合并的基础单元，例如字符、字节或Unicode片段。常见策略包括基于空格和标点的切分、按Unicode类别划分，或直接采用字节级切分。需要注意的是并不是所有的分词器都需要用户显式进行预分词。*例如基于SentencePiece的分词器将标准化和预分词逻辑内置，因此无需在外部额外执行预分词步骤。*
-
-   - 基于空格和标点的切分策略：一个完整的句子中遇到空格或者标点（.,!?[]{}...）可以分为独立的tokens，该方法适用于大多数预分词处理过程。
+本示例结合正则规则与命名实体识别（Named Entity Recognition，NER），采用“**高确定性正则优先 + NER 语义兜底**”的分层流水线实现文本脱敏（核心编排与高确定性规则如下）：
 
 ```python
-      
-# 基于空格和标点切分的实现示例
+class DesensitizationPipeline:
+    """按顺序串联正则替换与 NER 脱敏步骤"""
+    def __init__(self):
+        self.steps: List[Callable[[str], str]] = []
+
+    def add_step(self, func: Callable[[str], str]):
+        self.steps.append(func)
+
+    def run(self, text: str) -> str:
+        for step in self.steps:
+            text = step(text)
+        return text
+
+# 高确定性规则优先：先替换手机号与邮箱，再交由 NER 识别姓名与地址
+def mask_phone(text: str) -> str:
+    return re.sub(r'1[3-9]\d{9}', '[PHONE]', text)
+
+def mask_email(text: str) -> str:
+    return re.sub(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '[EMAIL]', text)
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 171 行，含 BIOES 实体区间合并、流水线编排与测试入口）</summary>
+
+```python
 import re
-         
-def part(text):
-   # 将标点符号单独拆开，并按照空格进行分割
-   text = re.sub(r'([.,!?;:()"\'\[\]{}])', r' \1 ', text)
-   tokens = text.split()
-   return tokens
+from typing import List, Callable
+from transformers import pipeline
 
-# 测试
-if __name__ == "__main__":         
-   s = "I like Datawhale."
-   print(part(s))
-   
-```
 
-输入
-> I like Datawhale.
-
-输出token划分
-> ['I', 'like', 'Datawhale', '.']
-
-   - Unicode类别划分策略：按照字符的Unicode类别（字母、数字、标点、中文、特殊字符等）自动切分，不同类别会进入不同的token块——*一句话概括，同一个token里的字符类型都是一致的*。这种方法天然适合多语言混合文本，能提供一个可靠的基线切分结果。
-
-**[根据Unicode类别划分策略的示例](#52-附录2基于unicode的划分策略)的输出分析**
-
-输入
-> Hello，Datawhale成立于2018年！！！
-
-输出
-> ['Hello', '', '，', 'Datawhale', '成立于', '2018', '年', '！！！']
-
-   - 字节级划分策略：先将每个字符拆成[UTF-8字节序列](https://datatracker.ietf.org/doc/html/rfc3629)，不依赖语言种类、字符，按照单个字节序列得到一个独立的token。
-
-**根据字节级划分策略的输出分析**
-
-```python
-     
-def tokenize_byte_level(text):
-   tokens = []
-   for ch in text:
-   # 字符对应的UTF-8字节序列
-      utf8_bytes = ch.encode("utf-8")
-      hex_bytes = [f"{b:02X}" for b in utf8_bytes]
-      print(f"{ch} 转化为UTF-8字节序列：{hex_bytes}")
-      tokens.extend(hex_bytes)
-   return tokens
-
-if __name__ == "__main__":
-   s = "All for learners！"
-   print(tokenize_byte_level(s))
-
-```
-
-输入
-> All for learners！
-
-输出token划分
-> ['41', '6C', '6C', '20', '66', '6F', '72', '20', '6C', '65', '61', '72', '6E', '65', '72', '73', 'EF', 'BC', '81']
-
-*英文字符和空格是ASCII，UTF-8下都是1字节。而全角感叹号`！`不是ASCII，在UTF-8下是3字节（`！ -> EF BC 81`）*
-
-**Unicode与UTF-8的联系：**
-
-`Unicode`就像给全世界所有字符发的“身份证号”，不管是英文A、汉字“中”、还是emoji 等不同类型的字符都在Unicode里有一个唯一编号比如A是U+0041，“中”是U+4E2D。但“身份证号”本身只是一个抽象编号，电脑不能直接存储。
-
-`UTF-8`就像把这个字符对应的“身份证号”写进电脑的具体方式。它规定这个字符的编号应该用几个字节、按什么规则写下来。英文常用字符在UTF-8中只需要1个字节，而中文通常需要3个字节。不管是Unicode还是UTF-8都可以表示不同类别的字符，两者配合起来让自然语言可以被计算机准确存储、传输和解析，是人机交互之间的“桥梁”。
-
-> Unicode是"编码标准"，为每个字符分配唯一码点；UTF-8是"编码格式"，负责将码点转换为字节序列。**UTF-8的一大优势是：ASCII字符（0-127）在UTF-8中的编码与ASCII码完全一致，且只占1个字节。这种向后兼容的特性，让它比UTF-16、UTF-32等编码方式更为常用。**
-
-**在LLM的token划分中，常见策略包括**：
-
-（1）基于规则的预分词（如按空格和标点切分）；
-
-（2）按Unicode类别分段（如连续汉字、连续拉丁字母或数字）；
-
-（3）更底层的UTF-8字节级切分。
-
-（1）、（2）方法在以下场景中存在局限——文本缺乏显式分隔符，或出现长段同类字符。在这些情况下，预处理阶段难以有效断句，为了保证文本可编码，可能会被迫回退到更细粒度的兜底切分（接近字符级）。相比之下，UTF-8字节级策略具有最强的通用性，它把任意文本统一拆为字节序列，从而从根本上减少未词汇表外（OOV）问题并覆盖任意字符集。但因为它以最细粒度开始，训练时通常需要更多轮的共现统计与合并来把零散字节压缩为紧凑且具语义的token，才能在Transformer计算效率与语义表征之间取得平衡。
-
-*Tips：词汇表外是当LLM模型在处理新的、实际应用的文本时，如果遇到一个词汇表中没有的Token，那么这个Token就被视为一个OOV。*
-
-<div align="center">
-  <img src="./images/2-3-词元序列长度与注意力计算.png" alt="token序列长度对注意力机制的影响" width="800">
-  <p><em>图 3. token序列长度对注意力机制的影响</em></p>
-</div>
-
-根据图2.3可以看出，token数量对注意力机制的影响主要体现在两方面：
-
-- 计算复杂度呈 $O(N^2)$ 增长；
-- 受到上下文窗口容量的限制。
-
-当token划分得越碎片化（即总token数量越多），注意力机制的效率就越低。
-
-**Step2** &emsp;对大多数以空格为词边界的语言，**可先用正则表达式按单词边界和标点进行初步划分**，而对中文、日文等不以空格为词界的语言则通常采用逐字符或基于字的初始单元来保证覆盖性。
-
-**Step3** &emsp;预分词生成的基础单元序列将作为后续统计合并的输入，务必保存该序列与对应位置信息以便在训练过程反复高效更新。
-
-**预分词保存对应位置信息的实现示例**
-
-   ```python
-   def btp_hex_list(text):
-       """
-       UTF-8字节级预分词，返回：
-           1. tokens: 每个字符的字节序列+位置信息
-           2. t: 所有字节的十六进制字符串列表
-       """
-       tokens = []
-       t = []
-       for idx, char in enumerate(text):
-           utf8_bytes = char.encode('utf-8')
-           hex_bytes = ' '.join(f"{b:02X}" for b in utf8_bytes)
-           tokens.append({
-               'char': char,
-               'bytes': hex_bytes, # 单个字符对应的UTF-8字节序列
-               'start': idx,   # 文本信息起始位置
-               'end': idx + 1   # 文本信息结束位置
-           })
-           t.extend([f"{b:02X}" for b in utf8_bytes])
-       return tokens, t
-   if __name__ == "__main__":
-      text = "Hi，你好🐋"
-      tokens, t = btp_hex_list(text)
-      for i in tokens:
-          print(i)
-      print(t)
-   ```
-
-输入
-> "Hi，你好"
-
-输出字节编码结果
-> ['48', '69', 'EF', 'BC', '8C', 'E4', 'BD', 'A0', 'E5', 'A5', 'BD', 'F0', '9F', '90', '8B']
-
-### 2.3 统计并迭代更新
-
-**Step1** &emsp;子词候选统计
-
-遍历语料以收集用于后续决策的统计信息，具体方法随算法不同而异
-
-   - BPE：统计当前字符、子词序列中相邻对的出现频次，每次贪心合并出现频次最高的相邻对，迭代构建词表——其决策仅基于频率统计。
-   - WordPiece：评估合并或保留某些子词组合对语料似然即语言模型性能的贡献，选择能显著提升语料拟合度的合并操作。
-   - Unigram：从一个过大的种子词表出发，初始化每个token的概率。
-   - SentencePiece：是一个语言无关的子词分词框架，提供统一的训练与编码流程，支持多种分词算法（如BPE和Unigram）。这些算法在同一框架下独立使用，而非直接融合使用，其互补性体现在不同任务和数据条件下的适用性差异。
-
-*Tips:分词算法决定token的划分策略，而分词器则是将分词算法与词表、编码机制等组件结合起来形成一个可将原始文本转换为模型输入序列的完整处理流程。这里我们可以思考这几个分词算法的区别是什么？*
-
-| 算法                           | 适用场景                               | 常见实现方式                                             | 典型LLM / 模型                                                                          |
-| ---------------------------- | ---------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [BPE](https://arxiv.org/pdf/1508.07909)| 简单高效； 高频子词压缩效果好； 适合大规模语料     | 字节级BPE 代码点级BPE                  | GPT-2、GPT-3、GPT-4（tiktoken体系） LLaMA（改进BPE） RoBERTa                        |
-|[WordPiece](https://huggingface.co/learn/llm-course/en/chapter6/6) | 控制词表大小； 减少OOV； 适合MLM类模型      | 字符级、代码点级                                         | BERT（原始实现） DistilBERT 早期RoBERTa（兼容）                                           |
-| [Unigram LM](https://arxiv.org/abs/1808.06226)            | 概率建模子词； 对低频词更友好； 多语言适配强      | SentencePiece（Unigram模式） 支持byte-fallback       | T5、mT5 UL2 Gemma（Google系）                                                   |
-| [SentencePiece](https://arxiv.org/pdf/1804.10959)（框架）       | 语言无关； 端到端训练tokenizer； 适合多语种 | **BPE或 Unigram的训练框架**（不是新算法） 支持byte-fallback | LLaMA（使用SP-BPE） DeepSeek系列|
-
-*总体来说，以上四种子词分词算法各有特点，没有哪一种是绝对最好的。选择算法时应根据具体的文本内容（语料分布）、任务类型（理解或生成）、词表规模以及是否需要处理多语言来决定，这样才能让训练出来的LLM模型发挥最佳性能。*
-
-> [T5](https://ai.younglimit.com/deep-learning/nlp-pretraining/encoder-decoder-bart-and-t5/t5)（Text-to-Text Transfer Transformer）是Google在2019年提出的一种基于Transformer的预训练语言模型框架。其核心思想是将所有自然语言处理任务统一表示为“文本到文本”的形式，从而实现多任务统一建模。在此基础上，Google后续提出了一系列扩展模型，包括：
-> - mT5：在多语言语料上预训练的T5扩展版本，支持跨语言任务；
-> - UL2：一种统一的预训练范式，通过混合多种去噪目标（类似BERT、T5的目标任务），提升模型在不同下游任务的泛化能力。
->
-> 从T5的任务表示统一，到mT5的跨语言扩展，再到UL2在预训练阶段对多种去噪目标的**统一联合优化**，这一演化路径逐步实现了**从“任务层统一”到“数据分布扩展”再到“训练信号统一”的范式升级**，使语言模型能够在**共享参数空间中学习更具普适性的条件分布**，从而显著增强其跨任务与跨分布的泛化能力。
-> * LLM能力的提升可以看成是“统一性不断增强”的过程*
-
-**Step2** &emsp;子词候选统计迭代更新
-
-BPE、WordPiece、Unigram、SentencePiece这四种迭代算法简要分析：
-
-   - BPE算法：可以借助第一步子词候选统计数据作为初始化数据，进行单个token合并形成新的token，然后在多次迭代过程中动态统计共现次数，得到新的token。
-   - WordPiece算法：会在迭代过程中动态统计当前词汇表中所有相邻子词对的出现情况。其关键并非简单合并频率最高的对子，而是优先选择能最大提升语料整体似然的子词对，从而形成更有表征意义的token，一个常用的近似评分为：
-
-$$
-\text{score}(A,B)=\frac{P(A,B)}{P(A) \times P(B)}
-$$
-
-> 该比值衡量A与B的“关联性”是否强于独立出现时的期望。如果score>1，则说明A与B的结合比随机独立出现更有义，更可能被WordPiece合并。【Google没有公开WordPiece算法详情，这里参考[huggingface相关原理介绍](https://huggingface.co/learn/llm-course/en/chapter6/6)】
-
-   - Unigram算法：它基于一个子词概率语言模型，将一个句子的概率定义为其所有可能分词方式概率的总和。核心思想是通过迭代优化子词概率，使得整个语料的似然最大化。算法采用期望最大化（EM）方法，主要包含两步：
-
-①E步（期望步）：在当前词表和子词概率下，为语料中的每个句子计算最可能的分词方式或前n个高概率分词方案，并据此估计每个子词在语料中的期望使用次数。
-
-②M步（最大化步）：根据E步的统计结果，更新每个子词的概率，使整体语料的似然最大化。
-
-③在每次迭代中，模型会剪枝（淘汰）概率较低的token如丢弃底部10%~20%，从而逐步收敛到一个较小且优化后的词表，直到达到预设的目标词表大小。这种方法相比BPE或WordPiece更依赖概率建模，能够灵活处理不同长度的子词，并自然保留最能解释语料的高频段。
-
-*Tips:`最大化语料似然`指的是在训练分词器时，学习一套能让训练语料整体概率最大的`token`划分方式和词表，使语料中的字符序列可以被更高概率、更常见的token组合表示。通俗地说就是把文本切成最顺畅、最符合语言统计规律的片段，让同一句话在不同地方都能被稳定、紧凑地切分成一致的token序列。*
-
-   - SentencePiece算法：它是一个独立的分词工具和实现库，能够直接从原始文本训练子词模型，因此无需用户在外部显式执行[预分词步骤](#22-预分词阶段)。它在内部会将空格、词边界等信息编码为特殊字符（训练输出中常见的`▁`用于表示词首空格），从而可以将空格也作为建表对象之一，接着会在这些初始token上应用BPE或Unigram算法，生成最终的token词表及映射。
-
-这个迭代过程中需要保持特殊控制token（如`<PAD>`、`<UNK>`、`<CLS>`、`<MASK>`等），在分词器迭代更新过程中不参与修改，这样可以确保它们的词——数字映射保持固定，编码后的离散数字序列能够准确还原为原始文本。同时，这些token不会在统计合并或概率优化中被拆分或覆盖，从而有效减少碎片化token的出现。无论使用BPE、WordPiece、SentencePiece还是Unigram等算法，这一策略都适用有助于保护关键token的完整性，保证模型训练和推理的一致性。
-
-> 需要注意的是——分词器优化的是输入的表示方式，它本身并不会让模型“理解”自然语言。而真正“理解”语言的能力是在后续`Transformer`参与的训练中获得的，但更合理的token划分会让输入分布更清晰一致从而间接提升模型训练效率和最终性能。
-
-**总结**：分词器训练的核心是<ins>迭代更新候选子词 → 控制词表大小或收敛指标 → 监控质量指标</ins>，不同算法仅在“候选生成方式”和“迭代更新策略”上有差异。
-
-### 2.4 输出产物并用于编码与解码
-
-**Step1** &emsp;导出核心产物，不管是使用哪一种分词算法，训练完成后都需要导出至少两个关键文件：
-
-<div align="center">
-  <img src="./images/2-4-词表与合并规则文件.png" alt="vocab、merges文件示例" width="800">
-  <p><em>图 4. vocab、merges文件示例</em></p>
-</div>
-
-   - **vocab文件**：记录所有token及其对应的id，是编码器和解码器的核心索引。
-   - **merges文件**：按顺序记录所有子词合并规则或概率模型。二者共同决定tokenizer的编码与解码逻辑，并确保编码的可逆。
-
-**Step2** &emsp;下游使用前的验证与评估
-
-   - 将tokenizer应用于一部分验证集后，建议统计以下关键指标：
-      - `平均token数与最大长度分布`&emsp;直接影响显存占用、训练速度和推理效率。
-      - `碎片化情况`&emsp;检查关键实体、专业术语是否被拆得过碎，避免影响模型理解。
-      - `跨语言token平衡度`&emsp;多语言任务中需确保不同语言的常见模式都有足够的token支持。
-
-> &emsp;&emsp;如果后续需要**扩表**如加入新领域术语、专业词或品牌名等，建议优先采用这些方式而非完全重训tokenizer：**增量训练**、**加入新的merges项**、**清理极低频token**。
->
-> &emsp;&emsp;并且，扩表后应进行一次**回归测试**，确保——与旧模型保持兼容且根据数字化编码可以还原回到最开始的输入文本、不发生token分配冲突或token耗尽问题。
-
-*看到这里，我们就可以回答最开始的问题：如何评价一个好的tokenizer。*
-
----
-
-## 3 常用的分词器
-
-我们上一小节了解到tokenizer的训练流程，接下来将介绍几种常见的分词器，并分析它们各自的核心思想与特点。
-
-### 3.1 字符分词器
-
-**字符分词器的原理介绍**
-
-这是最直观、最简单的分词方式，它将文本拆解为最小的字符单位即单个字符形如英语中的字母 *（a, b, c）* 或者中文里的单字 *（你，好）*。
-
-  - **优点：**
-      - **词表极小：** 英语只需包含26个字母+符号；中文只需包含常用汉字（约几千个）。
-      - **无OOV问题：** 任何生僻词都是由基础字符组成的，不会出现“未知词”。
-  - **缺点：**
-      - **序列过长：** 一句话变成字符后，长度会增加数倍，大大消耗LLM宝贵的上下文窗口，从而加大LLM的transformer计算显存消耗。
-      - **语义稀疏：** 单个字符（如t）通常不具备独立的语义，模型需要更深的网络层数来组合出意义。
-
-**[字符分词器的代码运行](#53-附录3字符分词器)的输出分析**
-
-输入
-> hi，很好的，terrific！
-
-输出
-> 编码ID: [104, 105, 65292, 24456, 22909, 30340, 65292, 116, 101, 114, 114, 105, 102, 105, 99, 65281, 128011]
->
-> 压缩比率: 0.47058823529411764
-
-### 3.2 字节分词器
-
-**字节分词器的原理介绍**
-
-计算机底层存储文本的本质上都是**字节**，在UTF-8编码中，英文通常占1个字节，汉字通常占3个字节。字节分词器直接对二进制字节进行操作。
-
-  - **核心逻辑：** 不再维护“字符”的词表，而是维护一个大小为256的基础词表（0x00到0xFF）。
-  - **应用：** 现代LLM如GPT-4, Llama通常不单独使用纯字节分词，而是将字节作为BPE的基础单位即BBPE，这样可以彻底解决跨语言和特殊符号如emoji 等的编码问题。
-
-**[BPE、字符级、字节级的分词器效果对比示例](#54-附录4bpe字符级字节级的分词器效果对比)的输出分析**
-
-输入
-> Hello, ! 你好!
-
-输出
-> 原始字符串： Hello, ! 你好!
->
-> 原始字节长度： 20
->
-> 字节级、字符级、BPE的token数量分别为: 20、13、11
->
-> === 压缩率(byte/token) ===
->
-> 字节级: 1.00
->
-> 字符级: 1.54
->
-> BPE: 1.82
->
-> === 结论 ===
-> 1. 字节级：无压缩，最稳定
-> 2. 字符号级：用UTF-8字符压缩（中文/emoji更明显）
-> 3. BPE：通过学习高频子串，实现真正“数据驱动压缩”
->
-> 由此可得，BPE压缩效果最好（最接近真实LLM tokenizer）
-
-值得注意的是**字节级分词器的压缩比恒等于1**，原因在于：
-
-- 输入文本中单个字符首先被编码为UTF-8字节序列；
-- 字节级分词器将每一个UTF-8字节（0-255）直接作为一个token；
-- 因此`token数量=UTF-8字节数`。
-
-所以
-
-$$
-compression_{ratio}
-= \frac{\text{UTF-8 字节长度}}{\text{token 数量}}
-= \frac{N}{N}
-= 1
-$$
-
-**也就是说，字节级分词器完全不具备压缩能力即每个字节对应一个token，不会产生更长或更短的词片段。**
-
-### 3.3 词级分词器
-
-**词级分词器的原理介绍**
-
-在深度学习早期（如RNN时代）这是最主流的方法。它基于空格（英文）或分词算法（中文）将文本切分为具备独立语义的“词”。
-
-  - **优点：** Token保留了完整的语义信息比如"apple" 直接对应一个Token ID...。
-  - **缺点：**
-      - **词表爆炸：** 英语中 `look, looks, looked, looking` 会被视为4个完全不同的ID，导致词表巨大几十万甚至上百万。
-      - **OOV 问题严重：** 遇到没见过的词如人名、新造词等，只能标记为`<UNK>` ，导致信息丢失从而影响LLM的表现能力。
-
-**[词级分词器的代码运行](#55-附录5词级分词器)的输出分析**
-
-输入
-> It's so supercalifragilisticexpialidocious!
-
-输出
-> 基础正则分词结果：
->
-> ['It', "'", 's', ' ', 'so', ' ', 'supercalifragilisticexpialidocious', '!', '', '']
->
-> deepseek风格分词结果：['It', "'", 's', ' ', 'so', ' ', 'supercalifragilisticexpialidocious', '!']
->
-> 词表大小： 7
->
-> 编码token IDs：[3, 2, 4, 0, 5, 0, 6, 1]
->
-> 压缩率： 6.375
-
-### 3.4 BPE分词器
-
-**BPE分词器的原理介绍**
-
-这是目前LLM（GPT, BERT, Llama等）最主流的分词算法，BPE是一种试图在<ins>字符级(粒度太细)</ins>和<ins>词级(粒度太粗)</ins>之间找到平衡。**核心思想：** 统计语料中相邻字符对出现的频率，迭代地将**最频繁出现的字符对**合并成一个新的Token。
-
-**[简易版BPE训练过程示例](#56-附录6bpe分词器简易训练)的输出分析：**
-
-输入
-> test_text = "敏捷的棕色狐狸"
-
-输出
-> BPE合并: [(' ', '`</w>`'), ('t', 'h'), ('th', 'e'), ('the', '`</w>`'), ('这', '只'), ('这只', '猫'), ('这只猫', '`</w>`'), ('', '`</w>`'), ('很', '可'), ('很可', '爱'), ('很可爱', '`</w>`'), ('q', 'u'), ('qu', 'i'), ('qui', 'c'), ('quic', 'k'), ('quick', '`</w>`'), ('b', 'r'), ('br', 'o'), ('bro', 'w'), ('brow', 'n')]
->
-> 编码: ['敏', '捷', '的', '棕', '色', '狐', '狸', `</w>`, '', '`</w>`']
-
-在BPE编码阶段，如果没有`</w>`算法可能把`the`错误地拆成'th'、'e'或在后续合并时与其他token错误合并。加上`</w>`后，`the`会被表示为['t', 'h', 'e', '`</w>`']，BPE就知道这是一个完整单词的结尾不会跨单词错误合并，那么解码阶段去掉`</w>`就能把token拼回`the`，保证原文恢复正确。
-
-*因此，`</w>`的核心作用是保证单词完整性，并让编码可逆即可以从相应的数字序列转化为原文。*
-
-**4种分词器对比表**
-
-| 分词器类型           | 粒度         | 词表大小              | 词表外(OOV) | 序列长度   | 代表模型               |
-| :-------------- | :--------- | :---------------- | :------- | :----- | :----------------- |
-| 字符级             | 细          | 小 (100–5k)        | 无        | 非常长    | Char-RNN           |
-| 字节级             | 更细（字节）     | 很小 (~256–1k)      | 无        | 很长     | GPT-2              |
-| 词级              | 粗          | 极大 (>100k)        | 严重       | 短      | Word2Vec, GloVe    |
-| **BPE**         | **中（自适应）** | **适中 (30k–100k)** | **极少**   | **适中** | **GPT-4, Llama 3** |
-
-除了`分词器的选择`与`训练语料`直接影响LLM的输入稀疏度与表示效率。用大规模、高质量且多样的语料训练分词器通常会`减少token碎片化`即生成更常见、更稳定的子词单元，使得同一段文字被编码为更少的token，同时在固定的上下文窗口长度下单位token承载更多实际信息，这意味着模型能够在有限窗口内“看到”更多内容——从而在一定程度上缓解因上下文长度受限引起的信息丢失。
-
-> 注意上述情况这依赖于语料的覆盖与质量；若语料偏颇或过度合并罕见词，反而可能损害少数语言或专业术语的表示能力。
-
----
-
-## 4 分析DeepSeek的分词器
-
-DeepSeek模型尤其是Coder系列，对代码和中英文都进行了高度优化，我们将加载DeepSeek Coder模型的官方分词器。
-
-### 4.1 加载DeepSeek Tokenizer
-
-请确保transformers库已安装
-
-```python
-# 安装transformers库
-pip install transformers torch
-```
-
-我们将加载`deepseek-ai/deepseek-coder-6.7b-instruct`的分词器。
-
-```python
-from transformers import AutoTokenizer
-# 使用DeepSeek Coder系列模型的分词器
-MODEL_NAME = "deepseek-ai/deepseek-coder-6.7b-instruct"
-tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-print(f"成功加载模型: {MODEL_NAME} 的分词器。")
-print(f"分词器词表大小V: {len(tokenizer.get_vocab())}")
-```
-
-### 4.2 DeepSeek分词器的处理逻辑
-
-DeepSeek优化的字节级BPE词表通过对中文字词分布与代码缩进的精细建模，显著缩短了token序列长度，这种设计在确保语义完整性的同时，大幅提升了推理吞吐。本文将通过剖析中文分词实例，直观展现其如何通过高频词簇聚合来优化文本序列的效率。
-
-**举例分析: 中文文本处理**
-
-观察DeepSeek如何处理中文短语，通常它也会使用子词或单个汉字Token来提高效率。
-
-```python
-chinese_text = "注意力机制是AI的核心技术。 🚀 🚀"
-# 编码
-encoded_ids = tokenizer.encode(chinese_text, add_special_tokens=False)
-# 解码回Token字符串 (用于观察子词)
-tokens = tokenizer.convert_ids_to_tokens(encoded_ids)
-print(f"\n原文: {chinese_text}")
-print(f"编码: {tokens}")
-print(f"IDs:{encoded_ids}")
-```
-
-得到token字符串划分结果可能在显示上与原文有所差异这并不是编码本身出错，而是因为LLM所用的**词表**在训练过程中<ins>对某些字符或子词的覆盖不足</ins>（例如BPE训练不够充分），导致模型无法生成对应的token，从而在可读形式上看起来像“乱码”。通过增加训练语料量或进行充分的BPE训练，可以学习到更完整的token映射词表，从而解决这个问题，使中文、英文、emoji等字符都能被正确编码和解码。接下来是相应的解决办法即训练BPE：
-
-**[DeepSeek的正则化处理+BPE训练示例](#57-附录7deepseek风格的tokenizer简易实现示例)的输出分析：**
-
-输入测试样例
-> 注意力机制是AI的核心技术。
-
-输出分析
-> 本流程依据预设的分词算法将文本离散化为最小语义单元（token），并构建其与全局唯一数值ID及底层编码的确定性映射。相同字符（如空格、特定Emoji）在文中均指向一致的ID与编码序列，确保了特征表征的稳定性。
-
-从以上代码的运行结果可以看到，分词器中的`token ↔ id`映射只描述“这个token的内容”，并不包含它在句子中的任何位置信息。BPE或其他基于统计和概率的分词算法，其本质都是依据语料中的共现频率或概率分布，决定如何将常见的字符、字节或子串合并成更长、更高频的token。这类算法本身并不理解句子的语义，它更像一个纯统计模块，通过频率或概率原则对字符序列进行切分与合并，为模型*LLM*提供稳定而紧凑的离散输入单元。
-
-> 为什么DeepSeek要用latin1编解码?
->
-> 在DeepSeek的分词流程中最终处理得到的是数字化的token，但在BPE分词器训练阶段需要按“字符”操作。如果直接用UTF-8编解码，汉字或emoji等多字节字符在拆分为单字节时会出现不完整序列，Python会报错或替换，导致信息丢失。而latin-1是单字节编码，它把每个字节（0–255）机械映射为一个Unicode字符，保证任意字节序列都能完整、可逆地保存，从而让BPE或其他子词算法能把字节当作字符合并而不丢数据。简单来说使用latin-1是为了在分词器中安全地把原始字节当作字符处理，确保编码器阶段信息完整。
-
-### 4.3 快速体验DeepSeek分词器
-
-<div align="center">
-  <img src="./images/2-5-DeepSeek分词器可视化.png" alt="DeepSeek分词器" width="800">
-  <p><em>图 5. DeepSeek分词器</em></p>
-</div>
-
-这里输入文本信息为*你好 ，hello,  world !   ！*。
-
-> 通过这里的可视化展示[DeepSeek的分词器](https://tiktokenizer.vercel.app/?model=deepseek-ai%2FDeepSeek-R1)输出，右边的最后一栏表示的是对应token ID映射，可以看到对于单独划分为一组token的空格，就算位置不同其ID值均为223。
-
----
-
-## 5 附录（代码实验部分）
-
-### 5.1 附录1：数据脱敏处理示例
-
-本示例基于Python实现，借助命名实体识别（Named Entity Recognition，NER） 技术来实现数据脱敏：
-
-*简单来说，命名实体识别是自然语言处理（NLP）中的一项基础任务，它的作用就像一台“目标扫描仪”——从大量非结构化的文本中，自动识别并提取出具有特定意义的实体（如人名、地名、组织机构、时间等）*
-
-```python
+# 1. 深度学习模型初始化
 # 初始化命名实体识别（NER）流水线
+# 注：ckiplab/bert-base-chinese-ner 采用 BIOES 标签体系（B-/I-/E-/S-），
+# 如 PERSON（人名）、GPE/LOC/FAC（地名/地理实体），因此设 aggregation_strategy="none" 自行合并 BIOES 区间
 ner_pipeline = pipeline(
     "ner",
     model="ckiplab/bert-base-chinese-ner",
-    grouped_entities=True  # 将相邻的同类实体片段合并，例如“重”、“庆”合并为“重庆”
+    aggregation_strategy="none"
 )
 
 def ner_mask(text: str) -> str:
@@ -577,18 +100,39 @@ def ner_mask(text: str) -> str:
     """
     entities = ner_pipeline(text)
     spans = []
-    
-    # 提取模型识别出的实体及其位置
-    for ent in entities:
-        label = ent["entity_group"]
-        start = ent["start"]
-        end = ent["end"]
 
-        # 映射实体类型到脱敏占位符
-        if label == "PER":  # Person: 人名
-            spans.append((start, end, "[NAME]"))
-        elif label == "LOC":  # Location: 地名/地址
-            spans.append((start, end, "[PLACE]"))
+    # 解析 BIOES 标签并还原完整实体区间
+    cur_type, cur_start, cur_end = None, None, None
+    def flush_entity():
+        nonlocal cur_type, cur_start, cur_end
+        if cur_type == "PERSON":
+            spans.append((cur_start, cur_end, "[NAME]"))
+        elif cur_type in {"GPE", "LOC", "FAC"}:
+            spans.append((cur_start, cur_end, "[PLACE]"))
+        cur_type, cur_start, cur_end = None, None, None
+
+    for ent in entities:
+        raw_label = ent["entity"]
+        start, end = ent["start"], ent["end"]
+        if "-" not in raw_label:
+            flush_entity()
+            continue
+        prefix, ent_type = raw_label.split("-", 1)
+        if prefix == "S":
+            flush_entity()
+            cur_type, cur_start, cur_end = ent_type, start, end
+            flush_entity()
+        elif prefix == "B":
+            flush_entity()
+            cur_type, cur_start, cur_end = ent_type, start, end
+        elif prefix == "I" and cur_type == ent_type:
+            cur_end = end
+        elif prefix == "E" and cur_type == ent_type:
+            cur_end = end
+            flush_entity()
+        else:
+            flush_entity()
+    flush_entity()
 
     # 排序逻辑：按起始位置升序；如果起始位置相同，按长度降序（优先处理长实体）
     spans.sort(key=lambda x: (x[0], -(x[1] - x[0])))
@@ -647,9 +191,9 @@ def mask_email(text: str) -> str:
 
 # 中确定性规则（基于关键词上下文）
 def mask_address(text: str) -> str:
-    """通过“居住于”等关键词引导的地址匹配"""
+    """通过“居住于”等关键词引导的地址匹配（兼容 NER 已替换的 [PLACE] 并合并残余地址）"""
     return re.sub(
-        r'(居住于|现居住于|现居于|地址)([\u4e00-\u9fa5A-Za-z0-9]+)',
+        r'(居住于|现居住于|现居于|地址)(?:\[PLACE\]|[\u4e00-\u9fa5A-Za-z0-9])+',
         r'\1[PLACE]',
         text
     )
@@ -669,11 +213,117 @@ def mask_name(text: str) -> str:
 def clean_punctuation(text: str) -> str:
     """后处理环节：可根据需求规范化标点符号"""
     return text
+
+
+# 4. 构建与测试
+def build_pipeline():
+    """
+    组装流水线：建议遵循“预处理 -> 高准确率正则 -> AI识别 -> 低准确率正则兜底”的顺序
+    """
+    p = DesensitizationPipeline()
+
+    # 基础清理
+    p.add_step(normalize_text)
+
+    # 静态规则（手机、邮箱这类模式固定的最先处理，防止被NER误切）
+    p.add_step(mask_phone)
+    p.add_step(mask_email)
+
+    # AI语义识别（主力：处理复杂的人名、地名）
+    p.add_step(ner_mask)
+
+    # 动态规则兜底（针对模型可能漏掉的特定话术）
+    p.add_step(mask_address)
+    p.add_step(mask_name)
+
+    # 收尾处理
+    p.add_step(clean_punctuation)
+
+    return p
+
+if __name__ == "__main__":
+    # 测试用例：包含人名、邮箱、电话、地名及详细地址
+    test_text = "小明的邮箱是test111@gmail.com，电话是13312311111，现在居住于重庆两江新区的xxx小区。"
+
+    ds_pipeline = build_pipeline()
+
+    print("--- 脱敏系统测试 ---")
+    print("处理前:", test_text)
+    print("处理后:", ds_pipeline.run(test_text))
 ```
 
-[ 数据脱敏处理完整代码](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter2/de_identified_data_processing.py)
+</details>
 
-### 5.2 附录2：基于Unicode的划分策略
+[数据脱敏处理完整代码](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter2/de_identified_data_processing.py)
+
+**根据 NER 技术进行数据脱敏处理的输出分析**
+
+处理前
+
+> 小明的邮箱是test111@gmail.com，电话是13312311111，现在居住于重庆两江新区的xxx小区。
+
+脱敏后
+
+> [NAME]的邮箱是[EMAIL]，电话是[PHONE]，现在居住于[PLACE]。
+
+- **分层脱敏策略**：先用正则替换高确定性字段（手机号、邮箱），再用 NER 模型识别姓名、地址等非标准实体以降低漏检。
+- **收益与边界**：脱敏既满足隐私合规，也剔除了手机号、身份证号等高熵低频噪声；但若下游任务依赖真实实体（如信息抽取），需避免过度脱敏。
+
+**Step3 划分验证集**：保留少量未参与训练的语料（如 `99:1`），用于评估编码效率与平均 token 长度。
+
+<a id="22-预分词阶段"></a>
+
+### 2.2 预分词阶段
+
+**Step1 选择切分策略**：预分词负责将原始文本切分为可统计、可合并的基础单元（注：SentencePiece 等框架将标准化与预分词内置，无需外部显式执行），常见策略有三类：
+
+- **空格与标点切分**：遇空格或标点（`.,!?[]{}...`）即拆分为独立 token，适用于以空格为词界的语言。
+
+```python
+# 基于空格和标点切分的实现示例
+import re
+
+def part(text):
+    # 将标点符号单独拆开，并按照空格进行分割
+    text = re.sub(r'([.,!?;:()"\'\[\]{}])', r' \1 ', text)
+    return text.split()
+
+if __name__ == "__main__":
+    s = "I like Datawhale."
+    print(part(s))
+```
+
+输入
+> I like Datawhale.
+
+输出 token 划分
+> ['I', 'like', 'Datawhale', '.']
+
+- **Unicode 类别切分**：按字符的 Unicode 类别（字母、数字、标点、汉字等）分段，使同一 token 内字符类型一致，天然适合多语言混合文本。
+
+核心逻辑是一次线性扫描：结合汉字码点区间、`isdigit()`/`isalpha()` 与 `unicodedata.category` 将字符归入 `CJK / DIGIT / ALPHA / PUNCT / OTHER` 五类，相邻同类合并，遇类别切换即切出新片段：
+
+```python
+def segment_by_unicode_category(text: str):
+    if not text:
+        return []
+    segments, buffer = [], [text[0]]
+    prev_type = get_char_category(text[0])
+
+    for ch in text[1:]:
+        curr_type = get_char_category(ch)
+        if curr_type == prev_type:
+            buffer.append(ch)
+        else:
+            segments.append("".join(buffer))
+            buffer, prev_type = [ch], curr_type
+
+    segments.append("".join(buffer))
+    return segments
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 63 行，含 Unicode 类别判定与测试示例）</summary>
 
 ```python
 import unicodedata
@@ -741,61 +391,303 @@ if __name__ == "__main__":
     print("分段结果:", result)
 ```
 
-### 5.3 附录3：字符分词器
+</details>
 
-   ```python
-      # 字符Tokenizer
-   class CharacterTokenizer:
-       def __init__(self):
-           pass  # 不需要额外参数，直接用ord、chr
-   
-       def encode(self, text):
-           """
-           将字符串编码为字符索引列表（Unicode code points）
-           """
-           return [ord(ch) for ch in text]
-   
-       def decode(self, indices):
-           """
-           将索引列表解码为字符串
-           """
-           return ''.join([chr(i) for i in indices])
-   
-   # 测试代码
-   if __name__ == "__main__":
-       tokenizer = CharacterTokenizer()
-       string = "hi，很好的，terrific！🐋"  # 测试字符串
-   
-       # 编码
-       indices = tokenizer.encode(string)
-       print("编码ID:", indices)
-   
-       # 解码
-       reconstructed_string = tokenizer.decode(indices)
-       print("解码:", reconstructed_string)
-   
-       # 验证是否可逆
-       assert string == reconstructed_string, "字符编码、解码不一致!"
-   
-       # 计算词汇量（最大Unicode code point+1）
-       vocabulary_size = max(indices) + 1
-       print("词汇量（上限）", vocabulary_size)
-   
-       # 简单压缩率计算
-       def get_compression_ratio(text, indices):
-           # 压缩率 = 原字符串字节数/编码索引字节数
-           import sys
-           original_bytes = len(text.encode('utf-8'))
-           encoded_bytes = len(indices) * 4  # 假设每个Unicode code point用4字节存储
-           return original_bytes / encoded_bytes
-   
-       compression_ratio = get_compression_ratio(string, indices)
-       print("压缩比率:", compression_ratio)
-   ```
+**根据 Unicode 类别划分策略的输出分析**
 
-### 5.4 附录4：BPE、字符级、字节级的分词器效果对比
+输入
+> Hello👋👋，Datawhale成立于2018年！！！
 
-   ```python
+输出
+> ['Hello', '👋👋', '，', 'Datawhale', '成立于', '2018', '年', '！！！']
+
+- **字节级切分**：将字符编码为 [UTF-8 字节序列](https://datatracker.ietf.org/doc/html/rfc3629)，以单字节为独立 token，不依赖语种或字符集。
+
+**根据字节级划分策略的输出分析**
+
+```python
+def tokenize_byte_level(text):
+    tokens = []
+    for ch in text:
+        # 字符对应的 UTF-8 字节序列
+        utf8_bytes = ch.encode("utf-8")
+        hex_bytes = [f"{b:02X}" for b in utf8_bytes]
+        print(f"{ch} 转化为UTF-8字节序列：{hex_bytes}")
+        tokens.extend(hex_bytes)
+    return tokens
+
+if __name__ == "__main__":
+    s = "All for learners！"
+    print(tokenize_byte_level(s))
+```
+
+输入
+> All for learners！
+
+输出 token 划分
+> ['41', '6C', '6C', '20', '66', '6F', '72', '20', '6C', '65', '61', '72', '6E', '65', '72', '73', 'EF', 'BC', '81']
+
+*英文与空格属于 ASCII，UTF-8 占 1 字节；全角 `！` 占 3 字节（`EF BC 81`）。*
+
+**Unicode 与常见编码方案对比**：Unicode 为每个字符分配唯一码点（如 `A` 为 `U+0041`、“中”为 `U+4E2D`），而 UTF-8 / UTF-16 / UTF-32 定义码点到字节的序列化方式：
+
+| 编码方案 | 字节宽度 | 英文 / 常用汉字 | LLM 适用性 |
+| :--- | :---: | :---: | :--- |
+| **UTF-8** | **变长（1–4 B）** | **1 B / 3 B**（兼容 ASCII） | **主流首选**：英文与代码最紧凑，无字节序问题 |
+| UTF-16 | 变长（2 或 4 B） | 2 B / 2 B | 英文与代码体积翻倍，需区分大小端字节序 |
+| UTF-32 | 定长（4 B） | 4 B / 4 B | **空间开销最大**，不适合语料序列化与字节级建模 |
+
+**三类预分词策略对比**：
+
+| 预分词策略 | 切分依据 | 核心优势 | 主要局限 |
+| :--- | :--- | :--- | :--- |
+| **空格与标点切分** | 空格及标点符号 | 实现简单，贴合英文词界 | 缺乏显式分隔符（如中、日文）时易退化 |
+| **Unicode 类别切分** | 字母/数字/汉字/标点类别 | 天然适配多语言混合文本 | 出现长段同类连续字符时难以细切 |
+| **UTF-8 字节级切分** | 单字节序列（0–255） | **彻底消除 OOV**，覆盖任意文本 | 起始粒度最细，需**更多轮合并**压缩为紧凑子词 |
+
+<div align="center">
+  <img src="./images/2-3-词元序列长度与注意力计算.png" alt="token序列长度对注意力机制的影响" width="800">
+  <p><em>图 3. token序列长度对注意力机制的影响</em></p>
+</div>
+
+> 注：图 3 中示意文本“AI正在改变我们的生活”实际为 11 个字符（非 10）；此外，标准缩放点积注意力应先计算 $QK^\top$ 得到 $N \times N$ 分数矩阵，经 Softmax 归一化后再乘以 $V$（即 $\text{Softmax}(QK^\top / \sqrt{d_k})V$）。
+
+如图 3 所示，token 越碎片化（序列长度 $N$ 越大），自注意力计算复杂度按 $O(N^2)$ 激增，同时加速消耗上下文窗口。
+
+**Step2 适配语言特征**：空格分词语言常先按正则切分词界与标点；中、日文等无空格语言则以单字或 UTF-8 字节作为初始单元以保障覆盖率。
+
+**Step3 保留位置信息**：遍历字符并编码为 UTF-8 字节的同时，记录每个字符的起止偏移（`start`/`end`），以便后续迭代统计与位置回溯：
+
+```python
+def btp_hex_list(text):
+    tokens, t = [], []
+    for idx, char in enumerate(text):
+        utf8_bytes = char.encode('utf-8')
+        tokens.append({
+            'char': char,
+            'bytes': ' '.join(f"{b:02X}" for b in utf8_bytes),
+            'start': idx, 'end': idx + 1,
+        })
+        t.extend(f"{b:02X}" for b in utf8_bytes)
+    return tokens, t
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 25 行）</summary>
+
+```python
+def btp_hex_list(text):
+    """
+    UTF-8字节级预分词，返回：
+        1. tokens: 每个字符的字节序列+位置信息
+        2. t: 所有字节的十六进制字符串列表
+    """
+    tokens = []
+    t = []
+    for idx, char in enumerate(text):
+        utf8_bytes = char.encode('utf-8')
+        hex_bytes = ' '.join(f"{b:02X}" for b in utf8_bytes)
+        tokens.append({
+            'char': char,
+            'bytes': hex_bytes, # 单个字符对应的UTF-8字节序列
+            'start': idx,   # 文本信息起始位置
+            'end': idx + 1   # 文本信息结束位置
+        })
+        t.extend([f"{b:02X}" for b in utf8_bytes])
+    return tokens, t
+if __name__ == "__main__":
+   text = "Hi，你好🐋"
+   tokens, t = btp_hex_list(text)
+   for i in tokens:
+       print(i)
+   print(t)
+```
+
+</details>
+
+输入
+> "Hi，你好🐋"
+
+输出字节编码结果
+> ['48', '69', 'EF', 'BC', '8C', 'E4', 'BD', 'A0', 'E5', 'A5', 'BD', 'F0', '9F', '90', '8B']
+
+### 2.3 统计并迭代更新
+
+**Step1 算法与框架选型**：预分词完成后进入词表学习阶段，主流方案包含三种子词算法与一个端到端训练框架：
+
+| 算法 / 框架 | 核心特点与适用场景 | 常见实现方式 | 典型 LLM / 模型 |
+| :--- | :--- | :--- | :--- |
+| [BPE](https://arxiv.org/pdf/1508.07909) | **简单高效**，高频子词压缩好，适合大规模语料 | 字节级 BPE、字符/码点级 BPE | **GPT 系列**（如 tiktoken）、**LLaMA 3**、RoBERTa、**DeepSeek 系列** |
+| [WordPiece](https://huggingface.co/learn/llm-course/en/chapter6/6) | 控制词表大小、减少 OOV，适合 MLM 类模型 | 字符级、码点级 | BERT（原始实现）、DistilBERT |
+| [Unigram LM](https://arxiv.org/abs/1804.10959) | 概率建模子词，对低频词友好，多语言适配强 | SentencePiece（Unigram 模式，支持 byte-fallback） | T5、mT5、UL2（Google 系） |
+| [SentencePiece](https://arxiv.org/abs/1808.06226)（框架） | 语言无关、端到端训练，适合多语种 | **BPE 或 Unigram 的训练框架**（非新算法），支持 byte-fallback | LLaMA 1/2（SP-BPE）、Gemma（SP-BPE）、T5（SP-Unigram） |
+
+> 注：[T5](https://ai.younglimit.com/deep-learning/nlp-pretraining/encoder-decoder-bart-and-t5/t5) 是 Google 提出的“文本到文本”预训练框架，mT5（多语言）与 UL2（混合去噪目标）为其扩展，三者均采用 SentencePiece（Unigram 模式）。
+
+**Step2 迭代更新机制**
+
+- **BPE**：每轮贪心合并共现频次最高的相邻 token 对并动态更新统计，直至达到目标词表规模。
+- **WordPiece**：优先合并最能提升语料似然的子词对（Google 未公开完整细节，参考 [HuggingFace 原理介绍](https://huggingface.co/learn/llm-course/en/chapter6/6)），常用近似评分为：
+
+$$
+\text{score}(A,B)=\frac{P(A,B)}{P(A) \times P(B)}
+$$
+
+> 当 $\text{score} > 1$ 时说明 $A$ 与 $B$ 的共现强于独立随机出现，更值得合并。
+
+- **Unigram**：从超大种子词表出发，将句子概率定义为所有合法切分路径概率之和，借 EM 算法迭代收缩词表：
+  1. **E 步**：用前向-后向（Forward-Backward）算法汇总所有可能切分路径，计算各子词的期望使用次数；
+  2. **M 步**：依据期望次数更新子词概率，最大化语料整体似然；
+  3. **似然损失剪枝**：计算移除各候选 token 造成的似然损失，淘汰损失最小的底部 10%–20%（保留单字符防 OOV），循环直至目标词表大小。
+
+- **SentencePiece（框架）**：直接以原始文本为输入，无需外部[预分词步骤](#22-预分词阶段)；内部将空格与词首边界统一编码为 `▁`，再运行 BPE 或 Unigram。
+
+迭代期间，特殊控制词元（`<PAD>`、`<UNK>`、`<CLS>`、`<MASK>` 等）必须锁定不参与合并或剪枝，确保 ID 固定且不被拆碎。
+
+> **核心结论**：分词器本身不具备语言理解能力，但其学习出的紧凑一致切分直接决定下游 Transformer 的训练效率；上述方案均围绕“候选更新 → 词表收敛 → 质量评估”展开，差异仅在于合并或剪枝准则。
+
+### 2.4 输出产物并用于编码与解码
+
+**Step1 导出核心产物**：以主流 BPE 为例，训练完成后导出两类核心文件（也可统一打包为 `tokenizer.json`）：
+
+<div align="center">
+  <img src="./images/2-4-词表与合并规则文件.png" alt="vocab、merges文件示例" width="800">
+  <p><em>图 4. vocab、merges文件示例</em></p>
+</div>
+
+- **vocab 文件**：保存 token 与整数 ID 的双向映射表。
+- **merges 文件（BPE 特有）**：按优先级记录全部子词合并规则，与 `vocab` 共同决定 BPE 编解码。
+  - *注：WordPiece 仅需 `vocab.txt`（编码时贪心最长匹配）；Unigram LM 保存子词及其对数概率（如 SentencePiece 的 `tokenizer.model`），二者均无 `merges` 文件。*
+
+**Step2 验证与扩表**：在验证集上重点监控三项指标——`平均/最大 token 长度`（显存与吞吐）、`关键实体碎片化`与`跨语言平衡度`。
+
+> **扩表注意事项**：
+> - **增量追加、禁止删旧**：新增领域术语时必须保持原有 ID 映射不变，切忌删除旧 token（否则破坏 Embedding 对齐与 BPE 合并链）。
+> - **同步扩容与回归测试**：同步扩展模型的 Embedding 层与输出层权重并增量训练，扩表后回归测试确保旧 ID 无冲突且编解码无损。
+
+---
+
+## 3 常用的分词器
+
+掌握训练流水线后，核心设计决策落在切分粒度的取舍：字符、字节、词与子词（BPE）四类分词器如何在“序列长度、词表规模与 OOV”之间权衡？
+
+### 3.1 字符分词器
+
+字符分词器将文本直接切分为单个字符（如英文字母 `a, b, c` 或汉字 `你, 好`）。其单语词表小、生僻词可组合表示，但序列过长且单字符语义稀疏；固定小字符表遇生僻字或 Emoji 仍会 OOV，而覆盖全 Unicode 又会使词表膨胀至 15 万以上。
+
+**代码实现：字符分词器**
+
+字符分词器直接利用 `ord()` 与 `chr()` 在字符和 Unicode 码点之间无损互转，无需维护额外词表；压缩率统一按 `原始 UTF-8 字节数 / token 数量` 计算：
+
+```python
+class CharacterTokenizer:
+    def encode(self, text):
+        """将字符串编码为 Unicode 码点列表"""
+        return [ord(ch) for ch in text]
+
+    def decode(self, indices):
+        """将码点列表还原为字符串"""
+        return ''.join(chr(i) for i in indices)
+
+# 压缩率（byte / token）
+compression_ratio = len(text.encode('utf-8')) / len(indices)
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 45 行，含可逆校验、最小 ID 空间与压缩率计算）</summary>
+
+```python
+# 字符Tokenizer
+class CharacterTokenizer:
+    def __init__(self):
+        pass  # 不需要额外参数，直接用ord、chr
+
+    def encode(self, text):
+        """
+        将字符串编码为字符索引列表（Unicode code points）
+        """
+        return [ord(ch) for ch in text]
+
+    def decode(self, indices):
+        """
+        将索引列表解码为字符串
+        """
+        return ''.join([chr(i) for i in indices])
+
+# 测试代码
+if __name__ == "__main__":
+    tokenizer = CharacterTokenizer()
+    string = "hi，很好的，terrific！🐋"  # 测试字符串
+
+    # 编码
+    indices = tokenizer.encode(string)
+    print("编码ID:", indices)
+
+    # 解码
+    reconstructed_string = tokenizer.decode(indices)
+    print("解码:", reconstructed_string)
+
+    # 验证是否可逆
+    assert string == reconstructed_string, "字符编码、解码不一致!"
+
+    # 覆盖当前样本所需的最小 ID 空间（最大 Unicode code point + 1；完整 Unicode 码点上限为 1,114,112）
+    min_id_space = max(indices) + 1
+    print("覆盖当前样本所需的最小ID空间:", min_id_space)
+
+    # 压缩率计算（与后文统一：byte / token）
+    def get_compression_ratio(text, indices):
+        # 压缩率 = 原字符串 UTF-8 字节数 / token 数量
+        original_bytes = len(text.encode('utf-8'))
+        return original_bytes / len(indices) if len(indices) > 0 else 1
+
+    compression_ratio = get_compression_ratio(string, indices)
+    print("压缩比率:", compression_ratio)
+```
+
+</details>
+
+**字符分词器的代码运行输出分析**
+
+输入
+> hi，很好的，terrific！🐋
+
+输出
+> 编码ID: [104, 105, 65292, 24456, 22909, 30340, 65292, 116, 101, 114, 114, 105, 102, 105, 99, 65281, 128011]
+>
+> 压缩比率: 1.8823529411764706
+
+### 3.2 字节分词器
+
+字节分词器直接编码 UTF-8 底层字节，仅需 256 个基础 token（`0x00`–`0xFF`），彻底消除跨语言与 Emoji 的 OOV。现代 LLM（如 GPT-4、LLaMA、DeepSeek）通常将其作为 BPE 的底层单元（BBPE），而非单独使用。
+
+**代码实现：BPE、字符级、字节级分词器效果对比**
+
+对比实验中，字节级与字符级均为静态编码，而 BPE 在 256 个基础字节之上通过“**统计相邻对频次 + 定向合并**”两步核心操作实现数据驱动压缩：
+
+```python
+# BPE 核心两步：统计相邻 token 对频次 + 将目标 pair 合并为新 token
+def get_stats(self, tokens):
+    pairs = Counter()
+    for i in range(len(tokens) - 1):
+        pairs[(tokens[i], tokens[i + 1])] += 1
+    return pairs
+
+def merge_tokens(self, tokens, pair, new_token):
+    i, new_tokens = 0, []
+    while i < len(tokens):
+        if i < len(tokens) - 1 and (tokens[i], tokens[i + 1]) == pair:
+            new_tokens.append(new_token)
+            i += 2
+        else:
+            new_tokens.append(tokens[i])
+            i += 1
+    return new_tokens
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 155 行，含 ByteTokenizer / CharTokenizer / BPETokenizer 与压缩率对比测试）</summary>
+
+```python
 # 字节级Tokenizer
 from collections import Counter
 class ByteTokenizer:
@@ -857,11 +749,152 @@ class BPETokenizer:
                 new_tokens.append(tokens[i])
                 i += 1
         return new_tokens
-   ```
+
+    def train(self, text: str):
+        tokens = list(text.encode("utf-8"))
+
+        for _ in range(self.num_merges):
+            pairs = self.get_stats(tokens)
+            if not pairs:
+                break
+
+            best_pair = max(pairs, key=pairs.get)
+            new_token = self.vocab_size
+            self.vocab_size += 1
+
+            self.merges[best_pair] = new_token
+            tokens = self.merge_tokens(tokens, best_pair, new_token)
+
+    def encode(self, text: str):
+        tokens = list(text.encode("utf-8"))
+
+        # 按训练好的 merges 顺序应用
+        for pair, new_token in self.merges.items():
+            tokens = self.merge_tokens(tokens, pair, new_token)
+
+        return tokens
+
+    def decode(self, tokens):
+        # 需要反向展开merges（递归）
+        reverse_merges = {v: k for k, v in self.merges.items()}
+
+        def expand(token):
+            if token < 256:
+                return [token]
+            else:
+                left, right = reverse_merges[token]
+                return expand(left) + expand(right)
+
+        byte_seq = []
+        for t in tokens:
+            byte_seq.extend(expand(t))
+
+        return bytes(byte_seq).decode("utf-8")
+
+if __name__ == "__main__":
+
+    print("=== UTF-8测试 ===")
+    assert bytes("a", encoding="utf-8") == b"a"
+    assert bytes("🌍", encoding="utf-8") == b"\xf0\x9f\x8c\x8d"
+    print("测试通过\n")
+
+    text = "Hello, 🌍! 你好!"
+    print("原始字符串：", text)
+    print("原始字节长度：", len(text.encode("utf-8")))
+
+    # 字节级
+    byte_tokenizer = ByteTokenizer()
+    byte_tokens = byte_tokenizer.encode(text)
+    byte_ratio = get_compression_ratio(text, len(byte_tokens))
+
+    # 字符级
+    char_tokenizer = CharTokenizer()
+    char_tokens = char_tokenizer.encode(text)
+    char_ratio = get_compression_ratio(text, len(char_tokens))
+
+    # BPE
+    train_text = """
+    Hello world! Hello world!
+    Machine learning is fun.
+    你好 世界 你好 世界
+    """
+
+    bpe_tokenizer = BPETokenizer(num_merges=20)
+    bpe_tokenizer.train(train_text)
+
+    bpe_tokens = bpe_tokenizer.encode(text)
+    bpe_ratio = get_compression_ratio(text, len(bpe_tokens))
+
+    # 对比输出
+    print("\n=== 对比总结 ===")
+    print(f"字节级 token数: {len(byte_tokens)}")
+    print(f"字符级 token数: {len(char_tokens)}")
+    print(f"BPE token数: {len(bpe_tokens)}")
+
+    print("\n=== 压缩率(byte/token) ===")
+    print(f"字节级: {byte_ratio:.2f}")
+    print(f"字符级: {char_ratio:.2f}")
+    print(f"BPE: {bpe_ratio:.2f}")
+
+    print("\n=== 结论 ===")
+    print("1️⃣ 字节级：无压缩，最稳定")
+    print("2️⃣ 字符级：用UTF-8字符压缩（中文/emoji更明显）")
+    print("3️⃣ BPE：通过学习高频子串，实现真正“数据驱动压缩”")
+
+    if bpe_ratio > char_ratio:
+        print("\n由此可得，BPE压缩效果最好（最接近真实LLM tokenizer）")
+```
+
+</details>
 
 [BPE、字符级、字节级的分词器效果对比](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter2/BPE_character_byte_level_word_segmentation_Comparison.py)
 
-### 5.5 附录5：词级分词器
+**BPE、字符级、字节级分词器效果对比的输出分析**
+
+测试输入：`Hello, 🌍! 你好!`（原始 UTF-8 字节长度为 **20**）：
+
+| 分词方式 | Token 数量 | 压缩率（byte/token） | 核心特点 |
+| :--- | :---: | :---: | :--- |
+| 字节级 | 20 | **1.00** | 无压缩，最稳定 |
+| 字符级 | 13 | **1.54** | 利用 UTF-8 多字节字符压缩（中文/Emoji 更明显） |
+| **BPE** | **11** | **1.82** | **数据驱动压缩**：学习高频子串，效果最优（最接近真实 LLM） |
+
+字节级分词将每个 UTF-8 字节直接映射为 1 个 token（$\text{token 数量} = N$），无压缩能力，压缩比恒为 1：
+
+$$
+\text{compression\_ratio}
+= \frac{\text{UTF-8 字节长度}}{\text{token 数量}}
+= \frac{N}{N}
+= 1
+$$
+
+### 3.3 词级分词器
+
+词级分词器按空格或中文分词工具切出完整单词，曾是 RNN 时代的主流。单个 token 保留完整语义（如 `apple`），但形态变化（`look/looks/looked/looking` 占 4 个独立 ID）导致词表动辄数十万至上百万，且未登录词只能回退为 `<UNK>` 造成信息丢失。
+
+**代码实现：词级分词器**
+
+词级分词器使用 `regex` 的 Unicode 类别正则切出完整词块，并维护 `word2id` / `id2word` 双向词表；遇到词表外片段时统一回退为 `-1`（解码显示 `<UNK>`）：
+
+```python
+# DeepSeek 风格预分词正则（简化版）：依次匹配字母/汉字、数字、标点/Emoji、空白
+TOKENIZER_REGEX = r"\p{L}+|\p{N}+|[^\p{L}\p{N}\s]+|\s+"
+
+class WordTokenizer:
+    def __init__(self, pattern=r"\w+|."):
+        self.pattern = pattern
+        self.word2id, self.id2word = {}, {}
+
+    def encode(self, text):
+        segments = regex.findall(self.pattern, text)
+        return [self.word2id.get(seg, -1) for seg in segments], segments
+
+    def decode(self, ids):
+        return "".join(self.id2word.get(i, "<UNK>") for i in ids)
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 87 行，含词表构建、双正则对比与压缩率测试）</summary>
 
 ```python
 import regex
@@ -951,112 +984,285 @@ if __name__ == "__main__":
     # 压缩率
     ratio = get_compression_ratio(string, segs)
     print("压缩率：", ratio)
-   ```
+```
 
-### 5.6 附录6：BPE分词器简易训练
+</details>
 
-   ```python
-   import regex
-   from collections import Counter
-   
-   # DeepSeek风格正则
-   DEEPSEEK_REGEX = r"\p{L}+|\p{N}+|[^\p{L}\p{N}\s]+|\s+"
-   
-   # 使用grapheme cluster保持emoji不被拆分
-   def split_graphemes(token):
-       return tuple(regex.findall(r'\X', token))
-   
-   # BPE训练函数
-   def train_bpe(texts, num_merges=50):
-       """
-       texts: 文本列表（用于训练BPE）
-       num_merges: BPE 迭代合并的次数
-       """
-       # 1.构建初始vocab（字符级+</w>结束符）
-       vocab = Counter()
-       for text in texts:
-           tokens = regex.findall(DEEPSEEK_REGEX, text)
-           for token in tokens:
-               chars = split_graphemes(token) + ('</w>',)
-               vocab[chars] += 1
-       merges = []
-       for _ in range(num_merges):
-           # 统计相邻pair出现次数
-           pairs = Counter()
-           for word, freq in vocab.items():
-               for i in range(len(word)-1):
-                   pairs[(word[i], word[i+1])] += freq
-           if not pairs:
-               break
-   
-           # 找到最常见pair
-           best_pair = max(pairs, key=pairs.get)
-           merges.append(best_pair)
-   
-           # 合并所有vocab中的该pair
-           new_vocab = {}
-           for word, freq in vocab.items():
-               w = []
-               i = 0
-               while i < len(word):
-                   if i < len(word)-1 and (word[i], word[i+1]) == best_pair:
-                       w.append(word[i]+word[i+1])
-                       i += 2
-                   else:
-                       w.append(word[i])
-                       i += 1
-               new_vocab[tuple(w)] = freq
-           vocab = new_vocab
-       return merges, vocab
-   
-   # BPE Tokenizer类
-   class BPETokenizer:
-       def __init__(self, merges):
-           self.merges = merges
-   
-       def encode_word(self, token):
-           # 初始分成字符+</w>
-           word = list(split_graphemes(token)) + ['</w>']
-           # 按merge顺序依次合并
-           for pair in self.merges:
-               i = 0
-               new_word = []
-               while i < len(word):
-                   if i < len(word)-1 and (word[i], word[i+1]) == pair:
-                       new_word.append(word[i]+word[i+1])
-                       i += 2
-                   else:
-                       new_word.append(word[i])
-                       i += 1
-               word = new_word
-           return word
-   
-       def encode(self, text):
-           tokens = regex.findall(DEEPSEEK_REGEX, text)
-           bpe_tokens = []
-           for t in tokens:
-               bpe_tokens.extend(self.encode_word(t))
-           return bpe_tokens
-   
-       def decode(self, tokens):
-           # 拼接tokens并去掉结尾</w>
-           text = ''.join(tokens).replace('</w>', '')
-           return text
-   
-   # 测试
-   if __name__ == "__main__":
-       train_texts = ["这只猫🐈很可爱", "the quick brown fox jumps over the lazy 🐕‍🦺"]
-       merges, vocab = train_bpe(train_texts, num_merges=20)
-       print("BPE合并:", merges)
-       tokenizer = BPETokenizer(merges)
-       test_text = "敏捷的棕色狐狸🦊"
-       encoded = tokenizer.encode(test_text)
-       print("编码:", encoded)
-       decoded = tokenizer.decode(encoded)
-       print("解码:", decoded)
-   ```
+**词级分词器的代码运行输出分析**
 
-### 5.7 附录7：DeepSeek风格的Tokenizer简易实现示例
+输入
+> It's so supercalifragilisticexpialidocious!👋👋
+
+输出
+> 基础正则分词结果：
+>
+> ['It', "'", 's', ' ', 'so', ' ', 'supercalifragilisticexpialidocious', '!', '👋', '👋']
+>
+> deepseek风格分词结果：['It', "'", 's', ' ', 'so', ' ', 'supercalifragilisticexpialidocious', '!👋👋']
+>
+> 词表大小： 7
+>
+> 编码token IDs：[3, 2, 4, 0, 5, 0, 6, 1]
+>
+> 压缩率： 6.375
+
+### 3.4 BPE分词器
+
+BPE 在<ins>字符/字节级（过细）</ins>与<ins>词级（过粗）</ins>之间取得平衡，成为 GPT、LLaMA、DeepSeek 等主流 LLM 的首选（BERT 则采用按似然增益合并的 WordPiece）。
+
+> **核心思想**：统计相邻符号对共现频率，迭代将**最高频对**合并为新 token。
+
+**代码实现：简易版 BPE 分词器训练**
+
+本示例先按正则预分词并用字素簇（`\X`）保护复合 Emoji，在词尾附加 `</w>` 后，每轮按词频加权统计相邻符号对并贪心合并最高频对：
+
+```python
+# 1. 预分词并用字素簇（\X）保持 Emoji 完整，词尾附加 </w>
+DEEPSEEK_REGEX = r"\p{L}+|\p{N}+|[^\p{L}\p{N}\s]+|\s+"
+split_graphemes = lambda token: tuple(regex.findall(r'\X', token))
+
+# 2. 核心训练循环：每轮统计相邻符号对频次，将最高频对写入 merges
+for _ in range(num_merges):
+    pairs = Counter()
+    for word, freq in vocab.items():
+        for i in range(len(word) - 1):
+            pairs[(word[i], word[i + 1])] += freq
+    if not pairs:
+        break
+    best_pair = max(pairs, key=pairs.get)
+    merges.append(best_pair)
+    # 随后遍历 vocab，将所有命中的 best_pair 合并为 word[i] + word[i+1]
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 98 行，含 train_bpe 与 BPETokenizer 编解码实现）</summary>
+
+```python
+import regex
+from collections import Counter
+
+# DeepSeek风格正则
+DEEPSEEK_REGEX = r"\p{L}+|\p{N}+|[^\p{L}\p{N}\s]+|\s+"
+
+# 使用grapheme cluster保持emoji不被拆分
+def split_graphemes(token):
+    return tuple(regex.findall(r'\X', token))
+
+# BPE训练函数
+def train_bpe(texts, num_merges=50):
+    """
+    texts: 文本列表（用于训练BPE）
+    num_merges: BPE 迭代合并的次数
+    """
+    # 1.构建初始vocab（字符级+</w>结束符）
+    vocab = Counter()
+    for text in texts:
+        tokens = regex.findall(DEEPSEEK_REGEX, text)
+        for token in tokens:
+            chars = split_graphemes(token) + ('</w>',)
+            vocab[chars] += 1
+    merges = []
+    for _ in range(num_merges):
+        # 统计相邻pair出现次数
+        pairs = Counter()
+        for word, freq in vocab.items():
+            for i in range(len(word)-1):
+                pairs[(word[i], word[i+1])] += freq
+        if not pairs:
+            break
+
+        # 找到最常见pair
+        best_pair = max(pairs, key=pairs.get)
+        merges.append(best_pair)
+
+        # 合并所有vocab中的该pair
+        new_vocab = {}
+        for word, freq in vocab.items():
+            w = []
+            i = 0
+            while i < len(word):
+                if i < len(word)-1 and (word[i], word[i+1]) == best_pair:
+                    w.append(word[i]+word[i+1])
+                    i += 2
+                else:
+                    w.append(word[i])
+                    i += 1
+            new_vocab[tuple(w)] = freq
+        vocab = new_vocab
+    return merges, vocab
+
+# BPE Tokenizer类
+class BPETokenizer:
+    def __init__(self, merges):
+        self.merges = merges
+
+    def encode_word(self, token):
+        # 初始分成字符+</w>
+        word = list(split_graphemes(token)) + ['</w>']
+        # 按merge顺序依次合并
+        for pair in self.merges:
+            i = 0
+            new_word = []
+            while i < len(word):
+                if i < len(word)-1 and (word[i], word[i+1]) == pair:
+                    new_word.append(word[i]+word[i+1])
+                    i += 2
+                else:
+                    new_word.append(word[i])
+                    i += 1
+            word = new_word
+        return word
+
+    def encode(self, text):
+        tokens = regex.findall(DEEPSEEK_REGEX, text)
+        bpe_tokens = []
+        for t in tokens:
+            bpe_tokens.extend(self.encode_word(t))
+        return bpe_tokens
+
+    def decode(self, tokens):
+        # 拼接tokens并去掉结尾</w>
+        text = ''.join(tokens).replace('</w>', '')
+        return text
+
+# 测试
+if __name__ == "__main__":
+    train_texts = ["这只猫🐈很可爱", "the quick brown fox jumps over the lazy 🐕‍🦺"]
+    merges, vocab = train_bpe(train_texts, num_merges=20)
+    print("BPE合并:", merges)
+    tokenizer = BPETokenizer(merges)
+    test_text = "敏捷的棕色狐狸🦊"
+    encoded = tokenizer.encode(test_text)
+    print("编码:", encoded)
+    decoded = tokenizer.decode(encoded)
+    print("解码:", decoded)
+```
+
+</details>
+
+**简易版 BPE 训练过程的输出分析：**
+
+输入
+> test_text = "敏捷的棕色狐狸🦊"
+
+输出
+> BPE合并: [(' ', '`</w>`'), ('t', 'h'), ('th', 'e'), ('the', '`</w>`'), ('这', '只'), ('这只', '猫'), ('这只猫', '`</w>`'), ('🐈', '`</w>`'), ('很', '可'), ('很可', '爱'), ('很可爱', '`</w>`'), ('q', 'u'), ('qu', 'i'), ('qui', 'c'), ('quic', 'k'), ('quick', '`</w>`'), ('b', 'r'), ('br', 'o'), ('bro', 'w'), ('brow', 'n')]
+>
+> 编码: ['敏', '捷', '的', '棕', '色', '狐', '狸', '`</w>`', '🦊', '`</w>`']
+
+经典词边界 BPE（Sennrich et al., 2016）先通过预分词阻止跨词合并，再在词尾附加 `</w>` 结束符，作用有二：
+
+- **区分词尾与词中子词**：如词尾 `er</w>` 与词中 `er` 的位置语义差异。
+- **还原词边界**：解码时将 `</w>` 换回空格（上方简化代码已在正则预分词中保留独立空格 token，故解码时直接移除 `</w>` 即可）。
+
+**4 种分词器核心对比**
+
+| 分词器类型 | 粒度与序列长度 | 词表规模与 OOV | 代表模型 |
+| :--- | :--- | :--- | :--- |
+| 字符级 | 细 · 序列**很长** | 单语 100–5k（全 Unicode >150k）；超字符集仍有 OOV | Char-RNN |
+| 字节级 | 最细（字节）· 序列**非常长** | 极小（~256–1k）；**零 OOV** | ByT5 |
+| 词级 | 粗 · 序列**短** | 极大（>100k）；**OOV 严重** | Word2Vec, GloVe |
+| **子词级（BPE）** | **自适应 · 长度适中** | **适中（32k–256k）**；**字节级 BPE 零 OOV**（字符级极少） | **GPT-2/4 / LLaMA 3 / DeepSeek** |
+
+综合四类权衡可见，只有将子词 BPE 的自适应压缩与字节级基底结合，才能同时解决序列膨胀、词表爆炸与 OOV 三大瓶颈。
+
+---
+
+## 4 分析DeepSeek的分词器
+
+明确子词 BPE 的优势后，现代大模型还需将经典 `</w>` 词边界 BPE 升级为兼顾多语言、代码与零 OOV 的**字节级 BPE（GPT-2 / DeepSeek 范式）**——本节剖析 DeepSeek 官方分词器的工程实现。
+
+### 4.1 加载DeepSeek Tokenizer
+
+安装依赖：
+
+```bash
+# 安装 transformers 与 torch 库
+pip install transformers torch
+```
+
+加载 `deepseek-ai/deepseek-coder-6.7b-instruct` 分词器：
+
+```python
+from transformers import AutoTokenizer
+# 使用DeepSeek Coder系列模型的分词器
+MODEL_NAME = "deepseek-ai/deepseek-coder-6.7b-instruct"
+tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+print(f"成功加载模型: {MODEL_NAME} 的分词器。")
+print(f"分词器词表大小V: {len(tokenizer.get_vocab())}")
+```
+
+### 4.2 DeepSeek分词器的处理逻辑
+
+DeepSeek 优化的字节级 BPE 对中文高频词簇与代码缩进做了精细建模，以下以中英与 Emoji 混合文本观察其编码输出：
+
+```python
+chinese_text = "注意力机制是AI的核心技术。 🚀 🚀"
+# 编码
+encoded_ids = tokenizer.encode(chinese_text, add_special_tokens=False)
+# 解码回Token字符串 (用于观察子词)
+tokens = tokenizer.convert_ids_to_tokens(encoded_ids)
+print(f"\n原文: {chinese_text}")
+print(f"编码: {tokens}")
+print(f"IDs:{encoded_ids}")
+```
+
+`convert_ids_to_tokens` 输出看似“乱码”并非编码出错，而是 `ByteLevel` 将每个 UTF-8 字节（0–255）一对一映射为可打印字符所致（1 个汉字的 3 个字节即便合并为单个 token，也显示为 3 个映射字符）；调用 `tokenizer.decode(encoded_ids)` 即可无损还原。
+
+**经典词边界 BPE vs 现代字节级 BPE（GPT-2 / DeepSeek）**
+
+| 对比维度 | 经典词边界 BPE（Sennrich 2016） | 字节级 BPE（GPT-2 / DeepSeek） |
+| :--- | :--- | :--- |
+| 基础单元 | Unicode 字符 + `</w>` 词尾符 | **256 个原始 UTF-8 字节** |
+| 词表外（OOV） | 遇罕见字符/Emoji 仍可能 OOV | **完全零 OOV**，覆盖任意字节流 |
+| 空格与边界处理 | 词尾附加 `</w>`，解码时换回空格 | 正则预切分，**空格作为字节保留**（`0x20 → Ġ`） |
+| 字节显示映射 | 直接使用原字符 | `ByteLevel`（`bytes_to_unicode()`）平移 68 个控制/空白字节 |
+
+下面结合简化实现观察 DeepSeek 风格的预分词与字节级 BPE 编码特征：
+
+**代码实现：DeepSeek 风格的 Tokenizer 简易实现**
+
+本示例完整实现了“正则预分词 + 字节级 BPE 训练 + 特殊 token + JSON/Base64 持久化”流程，核心逻辑可拆解为两步：
+
+**① 正则预分词与 UTF-8 字节编码**：按 DeepSeek 风格正则切出语义块（防止跨块合并），再将每块转为 UTF-8 字节并通过 `latin1` 映射为单字符 token 序列：
+
+```python
+DEEPSEEK_REGEX = r"\p{L}+|\p{N}+|[^\p{L}\p{N}\s]+|\s+"
+
+def bytes2tokens(b: bytes):
+    # 每个字节 (0–255) 经 latin1 一对一映射为单字符，便于按字符串合并
+    return [bytes([x]).decode("latin1") for x in b]
+
+def build_corpus(texts):
+    corpus = []
+    for text in texts:
+        for chunk in re.findall(DEEPSEEK_REGEX, text):
+            corpus.append(bytes2tokens(chunk.encode("utf-8")))
+    return corpus
+```
+
+**② 特殊词表初始化与按序合并编码**：初始词表由 4 个特殊控制 token 与 256 个基础字节组成；编码时按 `self.merges` 的训练顺序逐轮合并，对未登录片段拆回基础字节兜底：
+
+```python
+# 初始词表 = 特殊控制 token + 256 基础字节，其余名额由高频 pair 合并填充
+special_tokens = ["<pad>", "<bos>", "<eos>", "<unk>"]
+base_tokens = [bytes([i]).decode("latin1") for i in range(256)]
+
+def encode_chunk(self, chunk: str) -> List[str]:
+    tokens = bytes2tokens(chunk.encode("utf-8"))
+    for pair in self.merges:                    # 按训练得到的合并优先级依次应用
+        tokens = merge_pair(tokens, pair)
+    out = []
+    for t in tokens:
+        if t in self.token2id:
+            out.append(t)
+        else:                                   # OOV 拆回单字节保底
+            out.extend(ch if ch in self.token2id else self.unk_token for ch in t)
+    return out
+```
+
+<details>
+<summary>展开查看完整可运行代码（约 269 行，含 BPE 训练、编解码与 Base64 持久化）</summary>
 
 ```python
 """
@@ -1086,7 +1292,7 @@ def pretokenize(text:str):
 def bytes2tokens(b:bytes):
     """
     将UTF-8字节序列转为latin1可表示的token列表。
-    每个字节0–255都能被latin1接映射到字符。
+    每个字节0–255都能被latin1直接映射到字符。
     """
     return [bytes([x]).decode('latin1') for x in b]
 
@@ -1134,13 +1340,14 @@ def train_bpe(texts: Iterable[str], vocab_size: int=5000, num_merges: int=None) 
     训练字节级BPE
     """
     corpus = build_corpus(texts)
+    special_tokens = ["<pad>", "<bos>", "<eos>", "<unk>"]
     base_tokens = [bytes([i]).decode('latin1') for i in range(256)]
     merges: List[Tuple[str,str]] = []
     merged_set = set()
-    cur_vocab_size = 256
+    cur_vocab_size = len(special_tokens) + len(base_tokens)  # 4 + 256 = 260
 
     # 若未指定合并次数，则由target vocab来决定
-    merge_steps = num_merges or (vocab_size - 256)
+    merge_steps = num_merges if num_merges is not None else max(0, vocab_size - cur_vocab_size)
 
     for _ in range(merge_steps):
         pfreq = pair_freq(corpus)
@@ -1162,10 +1369,7 @@ def train_bpe(texts: Iterable[str], vocab_size: int=5000, num_merges: int=None) 
         merged_set.add(best_pair[0]+best_pair[1])
         cur_vocab_size += 1
 
-    # 追加特殊token
-    special_tokens = ["<pad>", "<bos>", "<eos>", "<unk>"]
-
-    # vocab = 特殊token+ 256 byte token +BPE合并的新token
+    # vocab = 特殊token + 256 byte token + BPE合并的新token
     vocab_tokens = special_tokens + base_tokens + sorted(merged_set)
 
     return merges, vocab_tokens
@@ -1200,19 +1404,9 @@ class DeepSeekV3Tokenizer:
         """
         tokens = bytes2tokens(chunk.encode('utf-8'))
 
-        # 应用PE并规则
+        # 应用BPE合并规则
         for pair in self.merges:
-            new_tokens = []
-            i = 0
-            a,b = pair
-            while i < len(tokens):
-                if i<len(tokens)-1 and tokens[i]==a and tokens[i+1]==b:
-                    new_tokens.append(a+b)
-                    i+=2
-                else:
-                    new_tokens.append(tokens[i])
-                    i+=1
-            tokens = new_tokens
+            tokens = merge_pair(tokens, pair)
 
         # OOV token拆回字节
         out = []
@@ -1248,7 +1442,7 @@ class DeepSeekV3Tokenizer:
                         # 尝试恢复utf-8
                         r = tokens2bytes([t]).decode('utf-8', errors='ignore')
                         readable.append(r if r else t.encode('latin1').hex())
-                    except:
+                    except Exception:
                         readable.append(t.encode('latin1').hex())
 
                 print(f"[Chunk] \"{chunk}\" -> {readable} -> IDs: {chunk_ids}")
@@ -1342,31 +1536,56 @@ if __name__ == "__main__":
     print("是否可逆:", decoded == txt)
 ```
 
-## 6 总结与测试题
+</details>
 
-### 6.1 课程总结
+**DeepSeek 正则化处理 + BPE 训练示例的输出分析：**
 
-在本章中，我们学习了分词器的基本原理、训练流程等。最后，我们还介绍了DeepSeek Coder模型的分词器，以及它在中文的文本处理中的应用。
+输入测试样例
+> 注意力机制是AI的核心技术。 🚀 🚀
 
-基于BPE算法构建的分词器在早期与部分现有LLM中被广泛采用，其核心原因在于该方法主要是统计频率驱动的贪心合并策略，实现简单、训练高效。
+输出分析
+> 相同字符片段（如重复出现的空格或 `🚀`）始终映射到相同的 token ID（或 ID 序列）：`token ↔ id` 映射仅取决于内容本身，与位置无关（位置信息交由后续模型的位置编码提供）。
 
-> 但是，BPE并不是唯一选择，比如WordPiece、Unigram、SentencePiece等方法在不同模型中同样被广泛使用，只是它们在建模假设与优化目标上各有差异。
+> **为什么上方示例用 `latin-1`，而真实 DeepSeek 用 `ByteLevel`？**
+>
+> - **教学简化（`latin-1`）**：将单个 UTF-8 字节（0–255）直接一对一映射为 `U+0000–U+00FF` 单字符，避免直接按 UTF-8 解码半个多字节字符报错，代码最简。
+> - **工程落地（`ByteLevel`）**：`latin-1` 含空格及大量不可打印控制符，会干扰文本格式的词表与 `merges` 规则；真实 DeepSeek 沿用 GPT-2 的 `bytes_to_unicode()`，将这 68 个空白/控制字节平移至 `U+0100–U+0143` 可打印区，兼顾完全可逆与零控制符干扰。
 
-tokenizer充当语言模型的输入输出接口，是模型与外部文本之间的桥梁，**其核心作用是将连续的自然语言文本转换为离散的token序列，并映射为对应的整数ID，从而作为Transformer等模型结构的输入**。在模型内部，这些离散token会被进一步映射为向量表示（embedding），并经过多层计算形成上下文相关的隐状态表征，这些表征构成了模型进行预测、泛化解决问题的基础。
+### 4.3 快速体验DeepSeek分词器
 
+<div align="center">
+  <img src="./images/2-5-DeepSeek分词器可视化.png" alt="DeepSeek分词器" width="800">
+  <p><em>图 5. DeepSeek分词器</em></p>
+</div>
 
-### 6.2 测试题
+输入文本：`你好 , hello,  world !  🌏 !`。
 
+> 在 [DeepSeek 的分词器](https://tiktokenizer.vercel.app/?model=deepseek-ai%2FDeepSeek-R1) 可视化结果中，三处不同位置单独切分出的空格均映射到 ID `223`，再次印证 `token ↔ id` 映射与位置无关。
 
-1.BPE、WordPiece、Unigram、SentencePiece这四种分词算法的区别是什么，为什么现在一些LLM的tokenizer选择了基于BPE实现？
+---
 
-2.如何衡量“一个好的分词器”，其在压缩效率与语义一致性之间应如何trade-off？
+## 5 总结与测试题
 
-3.分词器如何影响实际LLM的最终表现？
+### 5.1 课程总结
 
-4.有研究表明，视觉特征能够增强LLM的理解能力，但并非适用于所有语言任务。那么是否可以在视觉表征与离散token之间寻求一种动态“平衡点”：同时为模型提供两类表征方式，并借鉴MoE的思想设计轻量级动态路由，使模型能够在不同任务或文本片段中自动选择或融合最合适的embedding方法，从而显著提升跨场景的适配能力？
+回顾全章的核心问题——**“文本如何变成模型可计算的整数 ID？”**，整体脉络可收束为四个递进环节：
 
-5.借助微分子词模块、元学习或强化学习等方法，让分词器能够从少量对话或任务样本中自动发现最合适的token划分方式，从而降低下游任务对数据的依赖同时提升模型的鲁棒性和泛化能力？
+1. **编码底层（Unicode / UTF-8）**：Unicode 为全球字符分配统一码点，UTF-8 以变长字节兼顾 ASCII 紧凑性与多语言覆盖，是现代字节级分词的基石。
+2. **四类分词粒度权衡（字 / 词 / 字节 / 子词）**：字符/字节过细导致序列膨胀与 $O(N^2)$ 注意力开销激增，词级过粗引发词表爆炸与严重 OOV，子词级在序列长度、词表规模与泛化能力间取得平衡。
+3. **BPE 核心算法（预分词 + 统计合并 + 特殊词元）**：通过预分词阻断跨类合并、按共现频次迭代贪心合并高频对、锁定特殊控制词元并导出 `vocab` 与 `merges`；WordPiece 与 Unigram 分别提供了似然增益与概率剪枝两种替代范式（常由 SentencePiece 统一封装）。
+4. **现代字节级 BPE 工程实现（GPT-2 / DeepSeek）**：以 256 个原始 UTF-8 字节为基底彻底消除 OOV，借助 `ByteLevel`（`bytes_to_unicode()`）将空白与控制字节无损映射为可打印字符，最终输出位置无关的离散 ID 序列，交由下游 Embedding 与 Transformer 层建模。
+
+### 5.2 测试题
+
+1. BPE、WordPiece、Unigram这三种分词算法的区别是什么，它们与SentencePiece框架是什么关系，为什么现在主流LLM的tokenizer多选择了基于BPE实现？
+
+2. 如何衡量“一个好的分词器”，其在压缩效率与语义一致性之间应如何trade-off？
+
+3. 分词器如何影响实际LLM的最终表现？
+
+4. 有研究表明，视觉特征能够增强LLM的理解能力，但并非适用于所有语言任务。那么是否可以在视觉表征与离散token之间寻求一种动态“平衡点”：同时为模型提供两类表征方式，并借鉴MoE的思想设计轻量级动态路由，使模型能够在不同任务或文本片段中自动选择或融合最合适的embedding方法，从而显著提升跨场景的适配能力？
+
+5. （开放思考）是否可以借助可微子词模块、元学习或强化学习等方法，让分词器能够从少量对话或任务样本中自动发现最合适的 token 划分方式，从而降低下游任务对数据的依赖，同时提升模型的鲁棒性和泛化能力？
 
 ## 参考资料
 
@@ -1376,8 +1595,8 @@ tokenizer充当语言模型的输入输出接口，是模型与外部文本之�
 - [分词器](https://tiktokenizer.vercel.app/?model=gpt-4-1106-preview)
 - [UTF-8字节序列](https://datatracker.ietf.org/doc/html/rfc3629)
 - [WordPiece](https://huggingface.co/learn/llm-course/en/chapter6/6)
-- [Unigram LM](https://arxiv.org/abs/1808.06226)
-- [SentencePiece](https://arxiv.org/pdf/1804.10959)
+- [Unigram LM](https://arxiv.org/abs/1804.10959)
+- [SentencePiece](https://arxiv.org/abs/1808.06226)
 - [T5](https://ai.younglimit.com/deep-learning/nlp-pretraining/encoder-decoder-bart-and-t5/t5)
 - [DeepSeek的分词器](https://tiktokenizer.vercel.app/?model=deepseek-ai%2FDeepSeek-R1)
 - [数据脱敏处理完整代码](https://github.com/datawhalechina/diy-llm/blob/main/docs/zh/chapter2/de_identified_data_processing.py)
