@@ -1,5 +1,5 @@
 import DefaultTheme from 'vitepress/theme'
-import { h } from 'vue'
+import { h, onMounted, onUnmounted } from 'vue'
 import type { App } from 'vue'
 import { useRoute } from 'vitepress'
 import type { Theme } from 'vitepress'
@@ -75,6 +75,31 @@ export default {
         prev: 4,        // 上一张
         next: 4,        // 下一张
       },
+    })
+
+    // 打印或导出 PDF 时自动展开所有已折叠的代码块（含手动 details），打印完成后恢复原状态
+    const handleBeforePrint = () => {
+      document.querySelectorAll<HTMLDetailsElement>('.vp-doc details:not([open])').forEach((el) => {
+        el.setAttribute('data-print-opened', '1')
+        el.open = true
+      })
+    }
+
+    const handleAfterPrint = () => {
+      document.querySelectorAll<HTMLDetailsElement>('.vp-doc details[data-print-opened="1"]').forEach((el) => {
+        el.open = false
+        el.removeAttribute('data-print-opened')
+      })
+    }
+
+    onMounted(() => {
+      window.addEventListener('beforeprint', handleBeforePrint)
+      window.addEventListener('afterprint', handleAfterPrint)
+    })
+
+    onUnmounted(() => {
+      window.removeEventListener('beforeprint', handleBeforePrint)
+      window.removeEventListener('afterprint', handleAfterPrint)
     })
   }
 } satisfies Theme
