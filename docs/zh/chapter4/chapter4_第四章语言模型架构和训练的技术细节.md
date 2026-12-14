@@ -198,14 +198,7 @@ $$
 
 ## 3 Transformer的现代变体及代表模型
 
-当模型从 6 层、512 维扩至百亿乃至万亿参数，原始配方在**深层梯度传播、表征效率、位置外推与长上下文推理开销**上接连触顶——现代架构演进正是逐一破解这些瓶颈的过程（图 5）。
-
-<div align="center">
-  <img src="./images/4-5-models.png" alt="models" width="800">
-  <p><em>图 5. models</em></p>
-</div>
-
-> **勘误说明**：图 5 原始表格存在三处已知勘误：GPT-2 与 GPT-3 实际采用**可学习绝对位置编码**（Learned Absolute），而非正弦编码（Sine，见图 16）；PaLM (540B) 实际采用**无偏置 LayerNorm**，而非 RMSNorm；Gopher (280B) 与 Chinchilla 实际采用 **GELU** 激活函数，而非 ReLU。
+当模型从 6 层、512 维扩至百亿乃至万亿参数，原始配方在**深层梯度传播、表征效率、位置外推与长上下文推理开销**上接连触顶——现代架构演进正是逐一破解这些瓶颈的过程。
 
 经过多轮探索，主流稠密模型（如 LLaMA、Qwen 2.5、Gemma 3、OLMo 2、Phi-4、Command A 等）整体向 LLaMA 风格趋同（如 2023 年起普遍转向 RoPE；开源标杆地位也正由 LLaMA 与 Qwen 系列共同塑造）。
 
@@ -213,18 +206,18 @@ $$
 
 <div align="center">
   <img src="./images/4-6-Per&amp;PostNorm.png" alt="Pre&amp;PostNorm" width="800">
-  <p><em>图 6. Pre&amp;PostNorm</em></p>
+  <p><em>图 5. Pre&amp;PostNorm</em></p>
 </div>
 
 **归一化位置：Post-LN 与 Pre-LN**
 
-原始 Transformer 采用**后归一化（Post-LN，图 6 左）**，顺序为 **子层 → 残差 → 归一化**：
+原始 Transformer 采用**后归一化（Post-LN，图 5 左）**，顺序为 **子层 → 残差 → 归一化**：
 
 $$
 X = \text{LayerNorm}(X + \text{Sublayer}(X))
 $$
 
-现代主流则将归一化前移至子层输入端，形成**预归一化（Pre-LN，图 6 右）**，顺序为 **归一化 → 子层 → 残差**：
+现代主流则将归一化前移至子层输入端，形成**预归一化（Pre-LN，图 5 右）**，顺序为 **归一化 → 子层 → 残差**：
 
 $$
 X = X + \text{Sublayer}(\text{LayerNorm}(X))
@@ -232,10 +225,10 @@ $$
 
 <div align="center">
   <img src="./images/4-7-post&amp;perNormData.png" alt="Post&amp;PreNormData" width="800">
-  <p><em>图 7. Post&amp;PreNormData</em></p>
+  <p><em>图 6. Post&amp;PreNormData</em></p>
 </div>
 
-Pre-LN 即便省去学习率预热（Warm-up），在翻译与 BERT 任务上的收敛表现也常媲美或优于精细预热的 Post-LN（图 7）：
+Pre-LN 即便省去学习率预热（Warm-up），在翻译与 BERT 任务上的收敛表现也常媲美或优于精细预热的 Post-LN（图 6）：
 
 - **[Nguyen & Salazar（2019）](https://aclanthology.org/2019.iwslt-1.17/)**：发现 Pre-LN 配合较小初始化即可稳定无预热训练，显著抑制梯度尖峰。
 - **[Xiong et al.（2020）](https://proceedings.mlr.press/v119/xiong20b.html)**：从初始化梯度尺度证明 Post-LN 近输出层期望梯度过大导致失稳，而 Pre-LN 大幅降低对 Warm-up 的依赖。
@@ -243,10 +236,10 @@ Pre-LN 即便省去学习率预热（Warm-up），在翻译与 BERT 任务上的
 
 <div align="center">
   <img src="./images/4-34-前后归一化的解释.png" alt="前后归一化的解释" width="800">
-  <p><em>图 8. 前后归一化的解释</em></p>
+  <p><em>图 7. 前后归一化的解释</em></p>
 </div>
 
-信号传播上，Pre-LN 在残差主路径留出了不经归一化的恒等直通通道，使梯度可直接跨层回传（图 8）。但极深网络下二者各有边界：
+信号传播上，Pre-LN 在残差主路径留出了不经归一化的恒等直通通道，使梯度可直接跨层回传（图 7）。但极深网络下二者各有边界：
 
 - **Post-LN 梯度衰减**：[Takase et al.（2022）](https://arxiv.org/abs/2206.00330) 指出 Post-LN 的 LN 是梯度消失主因，并提出 **B2T 连接**（浅层 Post-LN 未必弱于 Pre-LN）。
 - **Pre-LN 深层方差膨胀**：[Kedia et al.（2024）](https://proceedings.mlr.press/v235/kedia24a.html) 分析显示，其设定下 Pre-LN 反向梯度方差呈**双曲线增长**（Post-LN 为**指数衰减**），极深层仍需合理初始化与残差缩放；[The Curse of Depth in Large Language Models（2025）](https://arxiv.org/abs/2502.05795) 进一步指出残差流方差膨胀会削弱深层特征学习，催生了 **LayerNorm Scaling** 等改进。
@@ -261,15 +254,15 @@ $$
 
 <div align="center">
   <img src="./images/4-35-为什么要RMSNorn.png" alt="为什么要RMSNorm" width="800">
-  <p><em>图 9. 为什么要RMSNorm</em></p>
+  <p><em>图 8. 为什么要RMSNorm</em></p>
 </div>
 
 <div align="center">
   <img src="./images/4-36-各种操作的计算强度.png" alt="各种操作的计算强度" width="800">
-  <p><em>图 10. 各种操作的计算强度</em></p>
+  <p><em>图 9. 各种操作的计算强度</em></p>
 </div>
 
-这一改动源于**算术强度**与系统协同设计（图 9、图 10）：在 BERT 编码器层中，LayerNorm、Softmax 等统计归一化仅占约 **0.17%** 浮点运算量，却因频繁访存最高占去约 **25.5%** 运行时间（小模型上占比更高）。
+这一改动源于**算术强度**与系统协同设计（图 8、图 9）：在 BERT 编码器层中，LayerNorm、Softmax 等统计归一化仅占约 **0.17%** 浮点运算量，却因频繁访存最高占去约 **25.5%** 运行时间（小模型上占比更高）。
 
 | 对比维度 | LayerNorm | RMSNorm |
 |---|---|---|
@@ -280,10 +273,10 @@ $$
 
 <div align="center">
   <img src="./images/4-8-RMSnorm_exp.png" alt="RMSnorm_exp" width="800">
-  <p><em>图 11. RMSnorm_exp</em></p>
+  <p><em>图 10. RMSnorm_exp</em></p>
 </div>
 
-Zhang & Sennrich（2019）及后续吞吐消融（图 11）均印证了 RMSNorm“提速不降质”的收益；同一降访存原则也推动现代模型普遍移除线性层偏置项。
+Zhang & Sennrich（2019）及后续吞吐消融（图 10）均印证了 RMSNorm“提速不降质”的收益；同一降访存原则也推动现代模型普遍移除线性层偏置项。
 
 **归一化布局新趋势：Peri-LN 与重排后归一化**
 
@@ -316,12 +309,12 @@ $$
 
 <div align="center">
   <img src="./images/4-9-ReLU&amp;GeLU.png" alt="ReLU&amp;GeLU" width="800">
-  <p><em>图 12. ReLU&amp;GeLU</em></p>
+  <p><em>图 11. ReLU&amp;GeLU</em></p>
 </div>
 
 **非门控激活：ReLU 与 GeLU**
 
-区别于 ReLU 在原点不可微的折点，**GeLU（高斯误差线性单元）**将输入乘以标准高斯累积分布函数 $\Phi(x)$ 实现原点平滑过渡（图 12）；因精确计算 $\text{erf}$ 开销偏高，工程中多用多项式近似：
+区别于 ReLU 在原点不可微的折点，**GeLU（高斯误差线性单元）**将输入乘以标准高斯累积分布函数 $\Phi(x)$ 实现原点平滑过渡（图 11）；因精确计算 $\text{erf}$ 开销偏高，工程中多用多项式近似：
 
 $$ \text{GeLU}(x) = x \cdot \Phi(x) $$
 
@@ -331,10 +324,10 @@ $$ \Phi(x) = P(X \le x) = \frac{1}{2} \left[1 + \text{erf}\left(\frac{x}{\sqrt{2
 
 <div align="center">
   <img src="./images/4-10-GLU.png" alt="GLU" width="800">
-  <p><em>图 13. GLU</em></p>
+  <p><em>图 12. GLU</em></p>
 </div>
 
-**GLU** 引入两个独立投影矩阵 $W, V \in \mathbb{R}^{d_{\text{model}} \times d_{\text{ff}}}$ 构成“内容 + 门控”双通道，经 Hadamard 积 $\odot$ 实现输入依赖的动态筛选（图 13）。
+**GLU** 引入两个独立投影矩阵 $W, V \in \mathbb{R}^{d_{\text{model}} \times d_{\text{ff}}}$ 构成“内容 + 门控”双通道，经 Hadamard 积 $\odot$ 实现输入依赖的动态筛选（图 12）。
 
 **GeGLU** 与 **SwiGLU** 将 Sigmoid 门控换为更平滑的现代激活（$W, V$ 均为独立可学习矩阵，顺序等价）；其中 $\text{Swish}(x) = x \cdot \sigma(\beta x)$（通常 $\beta=1$，$\sigma(x) = \frac{1}{1 + e^{-x}}$），仅需一次 Sigmoid，计算不比含 $\text{erf}$ 的 GeLU 更贵：
 
@@ -372,16 +365,16 @@ GPT-J 与 PaLM 曾采用**并行化 Block** 追求算子融合与低延迟，但
 
 **提问：门控单元有效吗？**
 
-**答**：两项参数量与计算量严格对齐的系统消融给出了正面证据（图 14、图 15）：
+**答**：两项参数量与计算量严格对齐的系统消融给出了正面证据（图 13、图 14）：
 
 <div align="center">
   <img src="./images/4-11-NoamShazeer.png" alt="NoamShazeer" width="800">
-  <p><em>图 14. NoamShazeer</em></p>
+  <p><em>图 13. NoamShazeer</em></p>
 </div>
 
 <div align="center">
   <img src="./images/4-12-Narang_exp.png" alt="Narang_exp" width="800">
-  <p><em>图 15. Narang_exp</em></p>
+  <p><em>图 14. Narang_exp</em></p>
 </div>
 
 | FFN 变体 | Shazeer (2020) GLUE 均值 | Narang et al. (2021) 预训练 Loss（越低越好） | 相对 ReLU 基线 |
@@ -402,12 +395,12 @@ GPT-J 与 PaLM 曾采用**并行化 Block** 追求算子融合与低延迟，但
 
 <div align="center">
   <img src="./images/4-13-posEmbedding.png" alt="posEmbedding" width="800">
-  <p><em>图 16. posEmbedding</em></p>
+  <p><em>图 15. posEmbedding</em></p>
 </div>
 
 **从绝对位置编码到旋转位置编码（RoPE）**
 
-绝对位置编码将位置向量在输入端与词嵌入相加（T5 等则用相对位置偏置），但长序列上的位置区分度与外推效果衰减明显（图 16）：
+绝对位置编码将位置向量在输入端与词嵌入相加（T5 等则用相对位置偏置），但长序列上的位置区分度与外推效果衰减明显（图 15）：
 
 $$
 \text{Final Embedding} = \text{Token Embedding} + \text{Positional Embedding}
@@ -510,17 +503,17 @@ $$
 
 <div align="center">
   <img src="./images/4-14-KV_cache.png" alt="KV_cache" width="800">
-  <p><em>图 17. KV_cache</em></p>
+  <p><em>图 16. KV_cache</em></p>
 </div>
 
 <div align="center">
   <img src="./images/4-15-MQA.png" alt="MQA" width="800">
-  <p><em>图 18. MQA</em></p>
+  <p><em>图 17. MQA</em></p>
 </div>
 
-自回归生成逐 token 推进，为避免重复计算历史键值，系统将其缓存于显存中，即 **KV Cache**（图 17）——这是长序列推理的核心显存与带宽瓶颈。
+自回归生成逐 token 推进，为避免重复计算历史键值，系统将其缓存于显存中，即 **KV Cache**（图 16）——这是长序列推理的核心显存与带宽瓶颈。
 
-为此，业界从每头独立 KV 的 **MHA** 演化出全局共享单组 KV 的 **MQA** 与分组共享的 **GQA**（图 18，如 **Qwen2.5-32B** 配置 40 个 Q 头与 8 个 KV 头，即 8 组 × 5 头）：
+为此，业界从每头独立 KV 的 **MHA** 演化出全局共享单组 KV 的 **MQA** 与分组共享的 **GQA**（图 17，如 **Qwen2.5-32B** 配置 40 个 Q 头与 8 个 KV 头，即 8 组 × 5 头）：
 
 | 对比维度 | MHA（多头） | GQA（分组查询） | MQA（多查询） |
 |---|---|---|---|
@@ -541,15 +534,15 @@ $$
 
 <div align="center">
   <img src="./images/4-16-sparse&amp;structuredAttention.png" alt="sparse&amp;structuredAttention" width="800">
-  <p><em>图 19. sparse&amp;structuredAttention</em></p>
+  <p><em>图 18. sparse&amp;structuredAttention</em></p>
 </div>
 
 <div align="center">
   <img src="./images/4-17-slidingWindowsAttention.png" alt="slidingWindowsAttention" width="800">
-  <p><em>图 20. slidingWindowsAttention</em></p>
+  <p><em>图 19. slidingWindowsAttention</em></p>
 </div>
 
-早期稀疏探索包括 OpenAI（2019）的局部窗口 + 对角跨块连接（GPT-3 采纳类似思路，图 19）以及有效感受野等于“窗口宽度 × 层数”的**滑动窗口注意力**。2024–2025 年间，**“局部 + 全局交替”**取代单一滑窗成为超长上下文主流（图 20）：
+早期稀疏探索包括 OpenAI（2019）的局部窗口 + 对角跨块连接（GPT-3 采纳类似思路，图 18）以及有效感受野等于“窗口宽度 × 层数”的**滑动窗口注意力**。2024–2025 年间，**“局部 + 全局交替”**取代单一滑窗成为超长上下文主流（图 19）：
 
 | 代表模型 | 局部层机制 | 全局层机制 | 交替比例与设计要点 |
 |---|---|---|---|
@@ -563,15 +556,15 @@ $$
 
 <div align="center">
   <img src="./images/4-18-MLA.png" alt="MLA" width="800">
-  <p><em>图 21. MLA</em></p>
+  <p><em>图 20. MLA</em></p>
 </div>
 
 <div align="center">
   <img src="./images/4-19-compareAttentions.png" alt="compareAttentions" width="800">
-  <p><em>图 22. compareAttentions</em></p>
+  <p><em>图 21. compareAttentions</em></p>
 </div>
 
-MHA 每层每 token 需缓存 $2d$ 个元素（跨 $N$ 层共 $O(N \cdot d)$），而 MQA/GQA 表达力弱于 MHA（图 22）。**MLA** 将所有头的 $K, V$ **联合**下投影到低维潜在空间（$r \ll d$），计算时再上投影：
+MHA 每层每 token 需缓存 $2d$ 个元素（跨 $N$ 层共 $O(N \cdot d)$），而 MQA/GQA 表达力弱于 MHA（图 21）。**MLA** 将所有头的 $K, V$ **联合**下投影到低维潜在空间（$r \ll d$），计算时再上投影：
 
 $$
 c^{KV} = x\,W^{DKV} \in \mathbb{R}^{L\times r}, \qquad
@@ -583,28 +576,28 @@ $$
 
 - **低秩联合缓存**：单 token $h_t$ 跨 $N$ 层缓存从 $O(N \cdot d)$ 降至联合潜在向量 $c_t^{KV}$ 的 $O(N \cdot r)$，生成时一次性算好缓存。
 - **解耦 RoPE 分支**：保留不进入 latent 的独立位置分支 $k^R = \mathrm{RoPE}(xW^{KR})$，避免 RoPE 破坏矩阵吸收。
-- **矩阵吸收（Matrix Absorption）**：推理时将 $W^{UK}$ 吸收进 $W^Q$（或 $W^{UQ}$）、$W^{UV}$ 吸收进 $W^O$，解码**无需还原完整 $K, V$**。每 token 每层仅存 $c^{KV}$（$r$ 维）与 $k^R$（$d_h^R$ 维，见图 21），使 DeepSeek-V2 相比 DeepSeek 67B 的 KV 缓存削减 **93.3%**。
+- **矩阵吸收（Matrix Absorption）**：推理时将 $W^{UK}$ 吸收进 $W^Q$（或 $W^{UQ}$）、$W^{UV}$ 吸收进 $W^O$，解码**无需还原完整 $K, V$**。每 token 每层仅存 $c^{KV}$（$r$ 维）与 $k^R$（$d_h^R$ 维，见图 20），使 DeepSeek-V2 相比 DeepSeek 67B 的 KV 缓存削减 **93.3%**。
 
 <div align="center">
   <img src="./images/4-20-MLA_exp.png" alt="MLA_exp" width="800">
-  <p><em>图 23. MLA_exp</em></p>
+  <p><em>图 22. MLA_exp</em></p>
 </div>
 
-DeepSeek-V2 凭 MLA 以远低于 MHA 的缓存取得了更优基准表现（图 23），后续 Kimi K2 等模型亦采纳了该设计。
+DeepSeek-V2 凭 MLA 以远低于 MHA 的缓存取得了更优基准表现（图 22），后续 Kimi K2 等模型亦采纳了该设计。
 
 **DSA（DeepSeek Sparse Attention）动态稀疏注意力**
 
 <div align="center">
   <img src="./images/4-21-DSA_exp.png" alt="DSA_exp" width="800">
-  <p><em>图 24. DSA_exp</em></p>
+  <p><em>图 23. DSA_exp</em></p>
 </div>
 
 <div align="center">
   <img src="./images/4-22-DSA.png" alt="DSA" width="800">
-  <p><em>图 25. DSA</em></p>
+  <p><em>图 24. DSA</em></p>
 </div>
 
-DeepSeek-V3.2-Exp 在 V3.1 MLA 之上引入可插拔（轻量继续训练即可迁移）的细粒度动态稀疏机制 **DSA**，实现“API prices cut by 50%+”（图 24）。它采用**先筛选后计算**双组件（图 25）：
+DeepSeek-V3.2-Exp 在 V3.1 MLA 之上引入可插拔（轻量继续训练即可迁移）的细粒度动态稀疏机制 **DSA**，实现“API prices cut by 50%+”（图 23）。它采用**先筛选后计算**双组件（图 24）：
 
 1. **Lightning Indexer（闪电索引器）**：轻量模块（V3.2 中 64 个查询头共享单个键向量、ReLU 激活），以 **FP8** 快速扫描历史 token 计算重要性代理分。
 2. **细粒度 Top-k 选择**：为每个 Query 动态挑出专属 Top-k（通常 **$k=2048$**，与长度 $L$ 无关），将**主注意力（Core Attention）**复杂度从 $O(L^2)$ 降至 **$O(L \cdot k)$**（索引器本身虽仍为 $O(L^2)$，但因 FP8/ReLU/轻量头而常数极小）。
@@ -613,16 +606,16 @@ DeepSeek-V3.2-Exp 在 V3.1 MLA 之上引入可插拔（轻量继续训练即可�
 
 <div align="center">
   <img src="./images/4-32-Deepseekv4的评测和资源占用.png" alt="Deepseekv4的评测和资源占用" width="800">
-  <p><em>图 26. Deepseekv4的评测和资源占用</em></p>
+  <p><em>图 25. Deepseekv4的评测和资源占用</em></p>
 </div>
 
-约 **1.6T** 参数的 DeepSeek-V4-Pro 效果追平顶尖闭源模型，而 KV Cache 与单 token 算力大幅低于 V3.2（图 26）。除 MoE 外，核心在于基于 MQA 基底的 **CSA / HCA 交替分工**（并辅以滑窗保局部细节）：
+约 **1.6T** 参数的 DeepSeek-V4-Pro 效果追平顶尖闭源模型，而 KV Cache 与单 token 算力大幅低于 V3.2（图 25）。除 MoE 外，核心在于基于 MQA 基底的 **CSA / HCA 交替分工**（并辅以滑窗保局部细节）：
 
 **一、CSA（Compressed Sparse Attention）：先压缩，后稀疏选择**
 
 <div align="center">
   <img src="./images/4-33-CSA的结构.png" alt="CSA的结构" width="800">
-  <p><em>图 27. CSA的结构</em></p>
+  <p><em>图 26. CSA的结构</em></p>
 </div>
 
 1. **KV 缓存压缩**：由可学习 **Token-Level Compressor** 以步长 $m=4$ 对重叠局部窗口（宽 $> m$ 防硬切分断裂）加权融合为块级 Shared-KV MQA 条目，使缓存条目降至 **$1/m$**，同时保留一小段未压缩滑动窗口 KV 强化局部依赖。
@@ -632,10 +625,10 @@ DeepSeek-V3.2-Exp 在 V3.1 MLA 之上引入可插拔（轻量继续训练即可�
 
 <div align="center">
   <img src="./images/4-33-HCA的结构.png" alt="HCA的结构" width="800">
-  <p><em>图 28. HCA的结构</em></p>
+  <p><em>图 27. HCA的结构</em></p>
 </div>
 
-HCA 只压缩、不做稀疏选择：以远大于 CSA 的压缩率 $m$ 极度缩短序列后直接执行**密集注意力**，以极低且可控的计算代价维持十万级 token 的完整全局背景（图 28）。
+HCA 只压缩、不做稀疏选择：以远大于 CSA 的压缩率 $m$ 极度缩短序列后直接执行**密集注意力**，以极低且可控的计算代价维持十万级 token 的完整全局背景（图 27）。
 
 | 注意力演进机制 | 核心压缩 / 稀疏机制 | 缓存与核心注意力复杂度 | 代表模型与核心效果 |
 |---|---|---|---|
@@ -664,7 +657,7 @@ $$
 
 <div align="center">
   <img src="./images/4-23-d_ff&amp;d_model.png" alt="d_ff&amp;d_model" width="800">
-  <p><em>图 29. d_ff&amp;d_model</em></p>
+  <p><em>图 28. d_ff&amp;d_model</em></p>
 </div>
 
 | 配置类型 | $d_{\text{ff}} / d_{\text{model}}$ 比例 | 代表模型与工程备注 |
@@ -676,44 +669,44 @@ $$
 
 <div align="center">
   <img src="./images/4-24-FeedFowardRatio.png" alt="FeedForwardRatio" width="800">
-  <p><em>图 30. FeedForwardRatio</em></p>
+  <p><em>图 29. FeedForwardRatio</em></p>
 </div>
 
-Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361) 中证实（图 30），$d_{\text{ff}}/d_{\text{model}}$ 在 **1–10** 的宽阔区间内损失均接近最优。
+Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs/2001.08361) 中证实（图 29），$d_{\text{ff}}/d_{\text{model}}$ 在 **1–10** 的宽阔区间内损失均接近最优。
 
-但极端加宽 FFN 会以表达力为代价造成算力次优分配——改进版 **T5 v1.1** 放弃 T5-11B 的 64 倍、回归 2.5 倍 GeGLU 后反而取得了更优性能（图 29）。
+但极端加宽 FFN 会以表达力为代价造成算力次优分配——改进版 **T5 v1.1** 放弃 T5-11B 的 64 倍、回归 2.5 倍 GeGLU 后反而取得了更优性能（图 28）。
 
 ### 4.2 注意力头和模型维度的比例
 
-主流模型多采用“固定单头维度、按需增减头数”的扩展方式，遵循注意力内部总维度与主维度约 **1:1** 的经验共识，即 $(\text{NumHeads} \cdot \text{HeadDim}) / \text{ModelDim} \approx 1$（图 31）：
+主流模型多采用“固定单头维度、按需增减头数”的扩展方式，遵循注意力内部总维度与主维度约 **1:1** 的经验共识，即 $(\text{NumHeads} \cdot \text{HeadDim}) / \text{ModelDim} \approx 1$（图 30）：
 
 - **主流约 1:1**：GPT-3 与 LLaMA 2 恰好为 **1**；PaLM（48 头 × 256 维 = 12,288）略低于模型维度 18,432。
 - **偏高与极端例外**：LaMDA 为 **2**；T5-11B（128 头 × 128 维 / 1,024 = **16**）属极端例外。
 
 <div align="center">
   <img src="./images/4-25-NumHeadRatio.png" alt="NumHeadRatio" width="800">
-  <p><em>图 31. NumHeadRatio</em></p>
+  <p><em>图 30. NumHeadRatio</em></p>
 </div>
 
-[Bhojanapalli et al.（2020）](https://proceedings.mlr.press/v119/bhojanapalli20a.html) 曾指出单头维度过小可能诱发低秩瓶颈，但实践中 1:1 配置并未显现明显限制（图 32）。
+[Bhojanapalli et al.（2020）](https://proceedings.mlr.press/v119/bhojanapalli20a.html) 曾指出单头维度过小可能诱发低秩瓶颈，但实践中 1:1 配置并未显现明显限制（图 31）。
 
 <div align="center">
   <img src="./images/4-26-Parameters.png" alt="Parameters" width="800">
-  <p><em>图 32. Parameters</em></p>
+  <p><em>图 31. Parameters</em></p>
 </div>
 
 ### 4.3 模型的宽深比
 
 <div align="center">
   <img src="./images/4-27-wide&amp;deep.png" alt="wide&amp;deep" width="800">
-  <p><em>图 33. wide&amp;deep</em></p>
+  <p><em>图 32. wide&amp;deep</em></p>
 </div>
 
-常见经验法则是**每层约 128 个隐藏维**（广泛见于 GPT-3 与 LLaMA 系列，图 33）。Kaplan 等人对 50M、274M 与 1.5B 的消融显示损失最低点均落在宽深比 **30–100** 的平缓区间内（图 34）。
+常见经验法则是**每层约 128 个隐藏维**（广泛见于 GPT-3 与 LLaMA 系列，图 32）。Kaplan 等人对 50M、274M 与 1.5B 的消融显示损失最低点均落在宽深比 **30–100** 的平缓区间内（图 33）。
 
 <div align="center">
   <img src="./images/4-28-wide&amp;deep_exp.png" alt="wide&amp;deep_exp" width="800">
-  <p><em>图 34. wide&amp;deep_exp</em></p>
+  <p><em>图 33. wide&amp;deep_exp</em></p>
 </div>
 
 但 [Tay et al.（2021）](https://arxiv.org/abs/2109.10686) 发现：预训练损失主要受参数量主导，而下游 **SuperGLUE** 迁移对形态高度敏感；加深度往往比单纯加宽 FFN 更省算力，由此提出 **DeepNarrow** 策略。
@@ -753,19 +746,19 @@ Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs
 
 <div align="center">
   <img src="./images/4-29-dropoutRatio.png" alt="dropoutRatio" width="800">
-  <p><em>图 35. dropoutRatio</em></p>
+  <p><em>图 34. dropoutRatio</em></p>
 </div>
 
-大模型预训练多仅遍历数据**单轮**（甚至不足一轮），传统过拟合罕见，因此前沿模型普遍将激活 dropout 设为 **0**（图 35，靠海量数据、梯度裁剪与归一化提供隐式正则），却持续保留**权重衰减（Weight Decay）**。
+大模型预训练多仅遍历数据**单轮**（甚至不足一轮），传统过拟合罕见，因此前沿模型普遍将激活 dropout 设为 **0**（图 34，靠海量数据、梯度裁剪与归一化提供隐式正则），却持续保留**权重衰减（Weight Decay）**。
 
 <div align="center">
   <img src="./images/4-30-Andriushhenko_exp.png" alt="Andriushchenko_exp" width="800">
-  <p><em>图 36. Andriushchenko_exp</em></p>
+  <p><em>图 35. Andriushchenko_exp</em></p>
 </div>
 
 **权重衰减的真实角色：优化器动力学而非防过拟合**
 
-单轮预训练下训练与验证损失几乎重合，权重衰减并非缩小泛化差距，而是压低**最终训练损失**。[D’Angelo、Andriushchenko 等人（2024）](https://arxiv.org/abs/2310.04415) 的 GPT-2 实验揭示了两阶段机制（图 36）：
+单轮预训练下训练与验证损失几乎重合，权重衰减并非缩小泛化差距，而是压低**最终训练损失**。[D’Angelo、Andriushchenko 等人（2024）](https://arxiv.org/abs/2310.04415) 的 GPT-2 实验揭示了两阶段机制（图 35）：
 
 - **前期高学习率阶段**：通过约束参数范数调节**有效学习率（Effective Learning Rate）**，虽因放大梯度噪声方差使前期进展偏慢，却加速了优化偏差的消除。
 - **后期余弦冷却阶段**：学习率衰减后噪声影响消退，前期优势转化为隐性加速，最终收敛至更低损失。
@@ -776,10 +769,10 @@ Kaplan 等人在 [Scaling Laws for Neural Language Models](https://arxiv.org/abs
 
 <div align="center">
   <img src="./images/4-31-OLMo2_exp.png" alt="OLMo2_exp" width="800">
-  <p><em>图 37. OLMo2_exp</em></p>
+  <p><em>图 36. OLMo2_exp</em></p>
 </div>
 
-如图 37（OLMo 2）所示，蓝色曲线虽损失看似平滑，但伴随偶发尖峰与梯度 L2 范数剧烈爆炸，随时可能崩溃；稳定化干预旨在将其转为橙色曲线——梯度范数始终平稳居低。
+如图 36（OLMo 2）所示，蓝色曲线虽损失看似平滑，但伴随偶发尖峰与梯度 L2 范数剧烈爆炸，随时可能崩溃；稳定化干预旨在将其转为橙色曲线——梯度范数始终平稳居低。
 
 针对两处高危 Softmax（输出层词表 logits 爆炸、注意力层 $QK^T$ 点积饱和），业界发展出三种代表手段。
 
@@ -866,11 +859,11 @@ NVIDIA 团队（Rybakov et al., 2024）训练 **0.2T tokens**（困惑度 95% CI
 
 1. **核心组件演进**：以 **Pre-LN / Peri-LN / 重排后归一化 + RMSNorm** 守住干净残差流与访存效率；以 **无偏置 FFN + SwiGLU/GeGLU + 串行 Block** 强化表征能力；以 **RoPE / P-RoPE** 将相对位置嵌入注意力内积；以 **GQA / 局部+全局交替 / MLA / DSA·CSA·HCA** 攻克 KV Cache 与 $O(L^2)$ 瓶颈。
 2. **维度与正则配比**：遵循 $d_{\text{ff}} \approx 4\times$（非 GLU）或 $\frac{8}{3}\times$（GLU）、头总维 $\approx d_{\text{model}}$、宽深比数十至百、词表随规模与多语言扩容、预训练去 Dropout 而保留权重衰减优化动力学的经验法则。
-3. **大规模训练稳定**：以 **z-loss / max-z loss、QK-Norm 与 Soft-clipping** 锁住输出层与注意力层 Softmax 数值边界，共同构成了今天主流大模型的标准配方（图 38）。
+3. **大规模训练稳定**：以 **z-loss / max-z loss、QK-Norm 与 Soft-clipping** 锁住输出层与注意力层 Softmax 数值边界，共同构成了今天主流大模型的标准配方（图 37）。
 
 <div align="center">
   <img src="./images/4-5-models.png" alt="models" width="800">
-  <p><em>图 38. 各类模型架构对比（同图 5）</em></p>
+  <p><em>图 37. 各类模型架构对比</em></p>
 </div>
 
 ### 6.2 测试题
