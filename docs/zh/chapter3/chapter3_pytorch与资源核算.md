@@ -723,7 +723,7 @@ np.random.seed(seed)     # NumPy（数据加载、划分等）
 random.seed(seed)        # Python 标准库
 ```
 
-> **严格复现提示**：GPU 上仅设种子仍不保证完全确定，还须开启 `torch.use_deterministic_algorithms(True)`、`torch.backends.cudnn.deterministic = True`、`torch.backends.cudnn.benchmark = False`；即便如此，跨硬件或 PyTorch 版本仍无法保证逐比特一致。
+> **提示**：GPU 上仅设种子仍不保证完全确定，还须开启 `torch.use_deterministic_algorithms(True)`、`torch.backends.cudnn.deterministic = True`、`torch.backends.cudnn.benchmark = False`；即便如此，跨硬件或 PyTorch 版本仍无法保证逐比特一致。
 
 ### 6.4 数据加载
 
@@ -980,7 +980,7 @@ $$\text{加速器强度} = \frac{\text{FLOP/s}}{\text{Bytes/s}} \approx \mathbf{
 $$\text{算术强度} = \frac{\text{FLOPs}}{\text{Bytes}} \quad (\text{每搬运 1 字节能完成的 FLOP 数})$$
 
 - 算术强度 < 加速器强度（< 295）→ **Memory-bound**（瓶颈在显存带宽）
-- 算术强度 > 加速器强度（> 295）→ **Compute-bound**（瓶颈在计算算力，每搬运 1 字节至少要做约 **300 次**运算才能喂饱 H100）
+- 算术强度 > 加速器强度（> 295）→ **Compute-bound**（瓶颈在计算算力，比如每搬运 1 字节至少要做约 **300 次**运算才能喂饱 H100）
 
 ### 7.4 一系列操作的算术强度对比
 
@@ -1023,7 +1023,7 @@ $$\frac{\text{实际 FLOP/s}}{\text{峰值 FLOP/s}} \le \min\!\left(1,\ \frac{\t
 
 ### 8.1 课程总结
 
-回顾本章核心问题**“训练一个大模型究竟需要多少显存和算力？”**，整章脉络完整收束为四环加一图：
+回顾本章核心问题**训练一个大模型究竟需要多少显存和算力**？，整章脉络完整收束为四环加一图：
 
 - **张量与零拷贝存储**：张量 = 元数据（size / stride）+ 一维 Storage；视图操作零拷贝共享底层数据，Einops 以维度语义取代易错索引。
 - **数值精度与搬运成本**：单元素字节从 FP32（4 B）压缩至 BF16（2 B）、FP8（1 B）与 NVFP4（0.5 B），既决定显存占用也决定 PCIe / HBM 搬运时间。
@@ -1038,7 +1038,7 @@ $$\frac{\text{实际 FLOP/s}}{\text{峰值 FLOP/s}} \le \min\!\left(1,\ \frac{\t
 | **推理预填充（Prefill）** | 并行处理全部输入提示词，仍为**矩阵-矩阵乘** | 高 | **Compute-bound** |
 | **推理解码（Decode）** | 小批次逐 token 生成，退化为**矩阵-向量乘** | 极低 | **Memory-bound** |
 
-> **核心结论**：推理 Decode 阶段 MFU 远低于训练，并非计算单元变慢，而是算术强度退化为矩阵-向量乘——算力大部分时间都在空等权重从 HBM 搬运。
+推理 Decode 阶段 MFU 远低于训练，并非计算单元变慢，而是算术强度退化为矩阵-向量相乘——算力大部分时间都在空等权重从 HBM 搬运。
 
 ### 8.2 测试题
 
