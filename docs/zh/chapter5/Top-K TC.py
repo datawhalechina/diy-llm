@@ -52,60 +52,45 @@ class TC_MoE(nn.Module):
         self.experts = nn.ModuleList([Expert(dim) for _ in range(num_experts)])
 
     def forward(self, x, tokens=None, verbose=False):
-        # 获取批量大小和特征维度
-        B, D = x.shape
+        # B 表示输入的有效 token 总数。
         # 计算每个专家对每个token的分数，使用softmax归一化
         gate_scores = F.softmax(self.router(x), dim=-1)  # [B, E]
         # token选取分数最高的k个专家及其分数
-        # 返回的两个张量是token选中的Top-K专家信息，从左到右形状分别为：[batch,TopE_scores]、[batch,TopE_index]
+        # topk_scores 和 topk_idx 的形状均为 [B, k]
         topk_scores, topk_idx = gate_scores.topk(self.k, dim=-1)
 
         # 如果verbose为True且提供了tokens，则显示路由可视化
         if verbose and tokens is not None:
             self.visualize(tokens, gate_scores, topk_idx, topk_scores)
 
-        # topk_idx: [B, k]展平后统计每个专家被选中的次数
-        expert_load = torch.bincount(topk_idx.reshape(-1), minlength=self.num_experts)
-        # 打印负载统计标题
-        print("\n========== 专家负载统计（Token → Expert） ==========")
-        # 打印每个专家处理的token数量
-        for e in range(self.num_experts):
-            print(f"Expert {e}: {expert_load[e].item()} tokens")
+        if verbose:
+            # topk_idx: [B, k]展平后统计每个专家被选中的次数
+            expert_load = torch.bincount(topk_idx.reshape(-1), minlength=self.num_experts)
+            # 打印负载统计标题
+            print("\n========== 专家负载统计（Token → Expert） ==========")
+            # 打印每个专家处理的token数量
+            for e in range(self.num_experts):
+                print(f"Expert {e}: {expert_load[e].item()} tokens")
 
-        # 打印直方图标题
-        print("\n---------- 直方图（越长表示处理 token 越多） ----------")
-        # 获取最大负载用于归一化显示
-        max_load = expert_load.max().item()
-        # 为每个专家绘制ASCII直方图
-        for e in range(self.num_experts):
-            # 根据负载比例绘制条形图
-            bar = "█" * int((expert_load[e].item() / max_load) * 30) if max_load > 0 else ""
-            print(f"E{e}: {bar}")
-        print("-----------------------------------------------------\n")
+            # 打印直方图标题
+            print("\n---------- 直方图（越长表示处理 token 越多） ----------")
+            # 获取最大负载用于归一化显示
+            max_load = expert_load.max().item()
+            # 为每个专家绘制ASCII直方图
+            for e in range(self.num_experts):
+                # 根据负载比例绘制条形图
+                bar = "█" * int((expert_load[e].item() / max_load) * 30) if max_load > 0 else ""
+                print(f"E{e}: {bar}")
+            print("-----------------------------------------------------\n")
 
-        # 初始化输出张量
+        # 每行对应一个 token，只计算实际分配给专家的输入。
         out = torch.zeros_like(x)
-        # 遍历每个top-k专家
-        for i in range(self.k):
-            # 获取当前第i个专家ID
-            expert_ids = topk_idx[:, i]
-            # 获取当前第i个专家权重
-            expert_weight = topk_scores[:, i]
-            # 初始化专家输出
-            expert_output = torch.zeros_like(x)
-            # 遍历所有专家模块
-            for e_id, expert in enumerate(self.experts):
-                # 创建掩码：标记哪些token应该被当前专家处理
-                mask = (expert_ids == e_id).float().unsqueeze(1)
-                # 如果没有token被分配给当前专家，跳过
-                if mask.sum() == 0:
-                    continue
-                # 应用专家前馈网络，只处理掩码标记的token
-                expert_output += expert(x * mask)
-            # 将专家输出按权重加权后累加到总输出
-            out += expert_output * expert_weight.unsqueeze(1)
-
-        # out本质是各个token在对应Top-K专家的特征空间的语义表征它融合了最适合处理该token的k个专家的知识，比单一FFN能够表达更丰富、更专业的语义信息。
+        for e_id, expert in enumerate(self.experts):
+            rows, slots = torch.where(topk_idx == e_id)
+            if rows.numel() == 0:
+                continue
+            weights = topk_scores[rows, slots].unsqueeze(1)
+            out.index_add_(0, rows, expert(x[rows]) * weights)
         return out
 
     # 路由可视化
@@ -143,8 +128,7 @@ if __name__ == "__main__":
     # 将填充后的列表转换为PyTorch张量
     byte_ids = torch.tensor(padded_bytes)
 
-    # 获取批量大小和序列长度
-    B, L = byte_ids.shape
+    _, L = byte_ids.shape
 
     # token embedding
     # 创建字节嵌入层
@@ -153,8 +137,10 @@ if __name__ == "__main__":
     # 将字节ID转换为嵌入向量 [B, L, D]
     x = embed(byte_ids)
     
-    # 展平为二维张量 [B*L, D]
-    x_flat = x.reshape(B * L, -1)
+    # 按实际长度排除填充，字节 0 本身也是合法输入。
+    lengths = torch.tensor([len(bl) for bl in byte_lists])
+    valid = torch.arange(L) < lengths[:, None]
+    x_flat = x[valid]  # [有效字节数, D]
 
     # 展平后的 token 字符
     # 为每个字节创建对应的字符表示
@@ -165,15 +151,14 @@ if __name__ == "__main__":
             # 对于每个字符的每个字节，添加字符表示
             for _ in ch.encode("utf-8"):
                 tokens_flat.append(ch)
-        # 添加填充标记
-        tokens_flat += ["<pad>"] * (max_len - len(s.encode("utf-8")))
 
     # TC MoE
     # 创建TC MoE层
     tc_moe = TC_MoE(dim=32, num_experts=10, k=2)
     # 前向传播，verbose=True显示路由信息
     out_flat = tc_moe(x_flat, tokens=tokens_flat, verbose=True)
-    # 将输出重新整形为三维张量 [B, L, D],第一个B表示处理文本数量即批次大小
-    out = out_flat.reshape(B, L, -1)
+    # 恢复 [B, L, D]，填充位置保持为零。
+    out = torch.zeros_like(x)
+    out[valid] = out_flat
     # 打印输出形状
     print("\nTC MoE输出shape:", out.shape)
