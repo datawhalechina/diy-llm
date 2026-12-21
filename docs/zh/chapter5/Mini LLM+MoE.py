@@ -32,7 +32,10 @@ class ByteTokenizer:
 
     def batch_encode(self, texts: List[str], pad_to=None) -> Tuple[torch.LongTensor, torch.LongTensor]:
         encs = [self.encode(t) for t in texts]
-        maxlen = max(len(x) for x in encs) if pad_to is None else pad_to
+        longest = max(map(len, encs))
+        maxlen = longest if pad_to is None else pad_to
+        if maxlen < longest:
+            raise ValueError("pad_to 不能小于批次中最长的编码长度")
         pad = self.pad
         arr = [x + [pad] * (maxlen - len(x)) for x in encs]
         lengths = torch.LongTensor([len(x) for x in encs])
@@ -56,10 +59,13 @@ class SimpleSelfAttention(nn.Module):
         k = k.view(B, T, self.nhead, self.d_k).transpose(1, 2)
         v = v.view(B, T, self.nhead, self.d_k).transpose(1, 2)
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.d_k)
+        # 位置 t 只能看到自己和过去的非填充位置。
+        allowed = torch.ones(T, T, dtype=torch.bool, device=x.device).tril()
         if mask is not None:
-            attn_mask = (~(mask.bool().unsqueeze(1).unsqueeze(2))) * -1e9
-            scores = scores + attn_mask
-        attn = F.softmax(scores, dim=-1)
+            allowed = allowed & mask[:, None, None, :].bool()
+        scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
+        # 兼容完全被屏蔽的行，避免对全为负无穷的行做 Softmax。
+        attn = F.softmax(scores, dim=-1).masked_fill(~allowed, 0.0)
         out = torch.matmul(attn, v)
         out = out.transpose(1, 2).contiguous().view(B, T, D)
         return self.out(out)
@@ -76,7 +82,7 @@ class MoELayer(nn.Module):
     """
     def __init__(self, d_model, d_ff, n_experts=4, k=1, capacity_factor=1.25, noisy_gating=True):
         super().__init__()
-        assert k in (1,2)
+        assert k in (1, 2) and k <= n_experts
         self.d_model = d_model
         self.d_ff = d_ff
         self.n_experts = n_experts
@@ -107,58 +113,31 @@ class MoELayer(nn.Module):
 
     def forward(self, x, mask=None):
         B, T, D = x.shape
-        N = B * T
-        x_flat = x.view(N, D)
-
-        logits = self._noisy_logits(x_flat)
-        scores = F.softmax(logits, dim=-1)
-
-        if self.k == 1:
-            top1 = torch.argmax(scores, dim=-1)
-            dispatch_mask = F.one_hot(top1, num_classes=self.n_experts).to(x.dtype)
-            combine_weights = torch.gather(scores, 1, top1.unsqueeze(1)).squeeze(1)
-            capacity = int((N/self.n_experts)*self.capacity_factor)+1
-
-            expert_inputs = []
-            expert_indices = []
-            for e in range(self.n_experts):
-                idx = torch.nonzero(dispatch_mask[:, e], as_tuple=False).squeeze(-1)
-                if idx.numel() > capacity:
-                    idx = idx[:capacity]
-                expert_inputs.append(x_flat[idx])
-                expert_indices.append(idx)
-
-            out_flat = torch.zeros_like(x_flat)
-            for e in range(self.n_experts):
-                if expert_inputs[e].size(0)==0:
-                    continue
-                y = self.experts[e](expert_inputs[e])
-                out_flat[expert_indices[e]] = y
-            out_flat = out_flat * combine_weights.unsqueeze(1)
-            return out_flat.view(B, T, D)
+        # 只对有效 token 路由，保留它们在原始批次中的位置。
+        x_flat = x.reshape(B * T, D)
+        if mask is None:
+            valid = torch.arange(B * T, device=x.device)
         else:
-            # Top-2简化实现
-            topk_vals, topk_idx = torch.topk(scores, k=2, dim=-1)
-            capacity = int((N/self.n_experts)*self.capacity_factor)+1
-            expert_buckets = [[] for _ in range(self.n_experts)]
-            for i in range(N):
-                for j in range(2):
-                    e = int(topk_idx[i,j].item())
-                    w = float(topk_vals[i,j].item())
-                    expert_buckets[e].append((i,w))
+            valid = torch.where(mask.reshape(-1).bool())[0]
+        N = valid.numel()
+        logits = self._noisy_logits(x_flat[valid])
+        scores = F.softmax(logits, dim=-1)
+        topk_vals, topk_idx = scores.topk(self.k, dim=-1)  # [N, k]
 
-            out_flat = torch.zeros_like(x_flat)
-            for e in range(self.n_experts):
-                bucket = expert_buckets[e]
-                if len(bucket)==0: continue
-                if len(bucket) > capacity:
-                    bucket = bucket[:capacity]
-                idxs = torch.tensor([i for i,_ in bucket], device=x.device, dtype=torch.long)
-                weights = torch.tensor([w for _,w in bucket], device=x.device, dtype=x.dtype)
-                inp = x_flat[idxs]
-                y = self.experts[e](inp)
-                out_flat[idxs] += y * weights.unsqueeze(1)
-            return out_flat.view(B,T,D)
+        # 训练时共有 N * k 次分配，推理时保留全部选中的分支。
+        capacity = math.ceil(self.capacity_factor * N * self.k / self.n_experts)
+        out_flat = torch.zeros_like(x_flat)
+        for e, expert in enumerate(self.experts):
+            rows, slots = torch.where(topk_idx == e)
+            if self.training:
+                rows, slots = rows[:capacity], slots[:capacity]
+            if rows.numel() == 0:
+                continue
+            idx = valid[rows]
+            # 直接索引概率张量，保留从损失到门控网络的梯度。
+            weights = topk_vals[rows, slots].unsqueeze(1)
+            out_flat.index_add_(0, idx, expert(x_flat[idx]) * weights)
+        return out_flat.view(B, T, D)
 
 # Transformer Block
 class TransformerBlock(nn.Module):
@@ -244,7 +223,7 @@ class MiniMoELLModel(nn.Module):
         logits = self.lm_head(x)
         return logits
 
-# 测试示例 + LLM批量性能评估
+# 随机初始化模型，仅演示如何计算下一 token 预测指标。
 if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     tokenizer = ByteTokenizer()
@@ -277,51 +256,25 @@ if __name__ == "__main__":
 
     model.eval()
     with torch.no_grad():
-        logits = model(token_ids)  # [B, T, V]
+        # 位置 t 的输出预测 t+1 处的 token，忽略填充目标。
+        inputs, targets = token_ids[:, :-1], token_ids[:, 1:]
+        valid = targets != tokenizer.pad
+        logits = model(inputs, mask=inputs != tokenizer.pad)
         print("Logits shape:", logits.shape)
 
-        # Top-5示例
-        probs_last = F.softmax(logits[0,lengths[0]-1], dim=-1)
-        top5 = torch.topk(probs_last, 5)
-        print("第一个样本最后位置Top-5 token id:", top5.indices.cpu().tolist())
+        # 第一个样本中，最后一个字节对应的预测目标是 EOS。
+        top5 = logits[0, lengths[0] - 2].topk(5).indices
+        print("第一个样本预测 EOS 位置的 Top-5 token id:", top5.cpu().tolist())
 
-        # 批量 LLM 性能评估
-        total_loss = 0.0
-        total_tokens = 0
-        top1_acc = 0
-        top5_acc = 0
-
-        pad_id = tokenizer.pad
-
+        losses = F.cross_entropy(logits.transpose(1, 2), targets,
+                                 ignore_index=tokenizer.pad, reduction="none")
         for b, length in enumerate(lengths):
-            # 去掉BOS，并对真实长度裁剪
-            input_ids = token_ids[b, :length-1]   # [T-1]
-            target_ids = token_ids[b, 1:length]   # 预测下一个 token
+            mean_loss = losses[b].sum().item() / (length.item() - 1)
+            print(f"样本{b} PPL: {math.exp(mean_loss):.2e}")
 
-            out_logits = model(input_ids.unsqueeze(0))  # [1, T-1, V]
-            probs = F.softmax(out_logits, dim=-1)
-
-            # 忽略pad
-            mask = (target_ids != pad_id)
-            valid_len = mask.sum().item()
-            total_tokens += valid_len
-
-            ce_loss = -torch.log(probs[0, torch.arange(length-1), target_ids] + 1e-9)
-            ce_loss = ce_loss * mask
-            total_loss += ce_loss.sum().item()
-
-            # Top-1、Top-5
-            topk_vals, topk_idx = torch.topk(probs[0], 5, dim=-1)
-            top1_acc += ((topk_idx[:,0] == target_ids) * mask).sum().item()
-            top5_acc += sum([(target_ids[i].item() in topk_idx[i].tolist()) * mask[i].item()
-                             for i in range(length-1)])
-
-            # 每条文本的PPL
-            ppl_text = math.exp(ce_loss.sum().item() / max(valid_len,1))
-            print(f"样本{b} PPL: {ppl_text:.2f}")
-
-        ppl = math.exp(total_loss / total_tokens)
-        print(f"整体困惑度(Perplexity, PPL): {ppl:.2f}")
-        print(f"整体Top-1准确率: {top1_acc/total_tokens*100:.2f}%")
-        print(f"整体Top-5准确率: {top5_acc/total_tokens*100:.2f}%")
-
+        ppl = math.exp(losses[valid].mean().item())
+        topk_idx = logits[valid].topk(5, dim=-1).indices
+        hits = topk_idx == targets[valid].unsqueeze(1)
+        print(f"整体困惑度(Perplexity, PPL): {ppl:.2e}")
+        print(f"整体Top-1准确率: {hits[:, 0].float().mean().item():.2%}")
+        print(f"整体Top-5准确率: {hits.any(dim=1).float().mean().item():.2%}")
