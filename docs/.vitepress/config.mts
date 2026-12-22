@@ -34,6 +34,7 @@ const enNav = [
       { text: 'Chapter 16 Extended Content', items: [
         { text: '1. What is LLM Reasoning？', link: '/en/chapter16/chapter16_What_is_LLM_Reasoning' },
         { text: '2. LLM Future - LeCun', link: '/en/chapter16/chapter16_LLM_Future_LeCun' },
+        { text: '3. MiniMax-M4 Technical Deep Dive', link: '/en/chapter16/chapter16_MiniMax-M4_Technical_Deep_Dive' },
       ]},
     ]
   },
@@ -63,6 +64,7 @@ const enSidebar = {
         { text: 'Chapter 16 Extended Content', items: [
           { text: '1. What is LLM Reasoning?', link: '/en/chapter16/chapter16_What_is_LLM_Reasoning' },
           { text: '2. LLM Future - LeCun', link: '/en/chapter16/chapter16_LLM_Future_LeCun' },
+          { text: '3. MiniMax-M4 Technical Deep Dive', link: '/en/chapter16/chapter16_MiniMax-M4_Technical_Deep_Dive' },
         ]},
       ],
     },
@@ -105,6 +107,7 @@ const zhNav = [
       { text: '第16章 扩展内容', items: [
         { text: '1. 什么是LLM推理？', link: '/chapter16/chapter16_什么是LLM推理' },
         { text: '2. LLM 的未来 - LeCun', link: '/chapter16/chapter16_LLM的未来LeCun' },
+        { text: '3. MiniMax-M4 技术解读', link: '/chapter16/chapter16_MiniMax-M4技术解读' },
       ]},
     ],
   },
@@ -135,6 +138,7 @@ const zhSidebar = {
         { text: '第16章 扩展内容', items: [
           { text: '1. 什么是LLM推理？', link: '/chapter16/chapter16_什么是LLM推理' },
           { text: '2. LLM 的未来 - LeCun', link: '/chapter16/chapter16_LLM的未来LeCun' },
+          { text: '3. MiniMax-M4 技术解读', link: '/chapter16/chapter16_MiniMax-M4技术解读' },
         ]},
       ],
     },

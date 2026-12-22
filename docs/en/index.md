@@ -82,7 +82,7 @@ This course does not stop at "understanding the concepts": for each stage, you e
 | [Ch13 Training Pipeline](chapter13/chapter13_Training_Pipeline.md) | Pre-training, SFT, DPO, RLHF PPO pipeline, alignment | [HW5](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment5-alignment/) | ✅ |
 | [Ch14 RLVR](chapter14/chapter14_RLVR.md) | GRPO, rule-based verifiers, process reward, DeepSeek-R1 | [HW5](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment5-alignment/) | ✅ |
 | [Ch15 Multimodal Models](chapter15/chapter15_Multimodal_Models.md) | CLIP, SigLIP, LLaVA, Qwen-VL, Chameleon, Omni Model | - | ✅ |
-| [Ch16 Extended Content](chapter16/) | 1. What is LLM Reasoning?<br>2. LLM Future — LeCun's Roadmap | - | 🔄 |
+| [Ch16 Extended Content](chapter16/) | 1. What is LLM Reasoning?<br>2. LLM Future — LeCun's Roadmap<br>3. MiniMax-M4 Technical Deep Dive | - | 🔄 |
 
 > Status: ✅ Complete &ensp;🔄 In Progress&ensp;📝 Draft&ensp;🚧 Planned&ensp;⏸️ Paused
 
