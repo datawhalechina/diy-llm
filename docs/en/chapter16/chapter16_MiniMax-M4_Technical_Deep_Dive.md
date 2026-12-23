@@ -19,24 +19,25 @@ Despite trailing by several multiples on raw hardware specs, M4 on Ascend 950DT 
   <p><em>Figure 1. MiniMax-M4 performance across six core agentic benchmarks (left), and serving efficiency on Huawei Ascend 950DT compared against peer open-weight models on NVIDIA GB200/GB300 (right). Source: MiniMax-M4 Technical Report, Figure 1.</em></p>
 </div>
 
-This outcome does not come from a single trick. It treats model architecture, accelerator kernels, memory and SSD storage, cluster scheduling, and reinforcement learning algorithms as one coupled system. Below, we unpack the report across seven sections: core constraints, model architecture, training and inference infrastructure, pre-training and mid-training, post-training paradigm, evaluation and real-world validation, and limitations and takeaways. For readers newer to LLM infrastructure and RL, each section introduces the intuition and background concepts before diving into equations.
+This outcome does not come from a single trick. It treats model architecture, accelerator kernels, memory and SSD storage, cluster scheduling, and reinforcement learning algorithms as one coupled system. Before diving into each module, we first outline the physical bottlenecks M4 addresses and the roadmap of this chapter.
 
 ---
 
-## 1. Two Physical Walls and Executive Summary
+## 1. Physical Bottlenecks of Long-Horizon Agents and Chapter Roadmap
 
-### 1.1 Two Reinforcing Physical Walls
+As large models move from single-turn Q&A to tens or hundreds of tool-use turns, scaling primarily by adding parameters and raw compute runs into two mutually reinforcing physical bottlenecks:
 
-1. **HBM capacity**: If model weights and every active request's **KV Cache (Key-Value Cache)** stay resident in HBM, multi-turn tool calls expand cache size steadily, starving concurrency, raising serving costs, and slowing RL rollouts. (KV Cache reuses past key/value vectors; new queries still compute attention.)
-2. **RL compute and interference**: Reaching frontier performance across coding, research, finance, computer use, and chip design requires massive long-horizon interaction. Mixing domains with very different horizons, tool protocols, and reward shapes causes conflicting gradients, while long rollouts lower cluster utilization.
+1. **HBM capacity**: If model weights and every active request's **KV Cache (Key-Value Cache)** stay resident in HBM, multi-turn tool calls expand cache size steadily, starving concurrency, raising serving costs, and slowing RL rollouts.
+2. **RL compute and cross-domain interference**: Reaching frontier performance across coding, research, finance, computer use, and chip design requires massive long-horizon interaction. Mixing domains with very different horizons, tool protocols, and reward shapes causes conflicting gradients, while long-tail rollouts lower cluster utilization.
 
-### 1.2 Executive Summary
+These two bottlenecks reinforce each other: HBM limits restrict serving concurrency, making it expensive to collect enough long-horizon trajectories during RL; meanwhile, extending RL horizons pushes contexts toward a million tokens, adding further memory pressure. Neither model changes nor systems optimization alone can resolve this coupling.
 
-- **Memory wall**: MSA2 shrinks per-token KV cache to 1/4 of original MSA. Combined with 2-layer lookahead block selection and 4 KiB page-aligned asynchronous SSD caching (MFlashKV), reads that finish within the lookahead window hide I/O latency and extend capacity beyond HBM.
-- **Compute and power walls**: Training removes stalls via sparse context parallelism, async hot-expert replication, and three-level vision load balancing. Inference separates attention and FFN with power-aware tuning for throughput, and uses persistent megakernels with a dedicated indexer chip for low latency.
-- **Post-training paradigm**: **Scale-out-then-Scale-in** trains 28 domain experts in parallel, then distills their capabilities into one general model via MOPD. Mid-training and RL post-training use only **20%** and **21%** of pre-training compute respectively, with zero loss spikes.
-- **Key low-level details**: Tuning AdamW's $\varepsilon$ to damp LM Head residual drift, jointly penalizing length and turn count, lowering Muon $\beta$ during distillation, and expanding distillation horizons in stages.
-- **Balanced assessment**: Ranks first among open-weight models on 27 of 30 benchmarks and completes an end-to-end sparse attention accelerator on commercial EDA and FPGAs, while candidly noting gaps on deep software engineering, everyday desktop UX, and minor multi-teacher merge losses.
+MiniMax-M4 addresses both constraints through **model–system–post-training co-design**. The rest of this chapter follows four threads (with background concepts introduced before equations in each section):
+
+- **Architecture for lower memory and I/O (Section 2)**: Adopts fine-grained block-sparse attention (**MSA2**) across all layers, shrinking per-token KV cache to **1/4** of original MSA, with 2-layer lookahead indexing and 4 KiB block granularity aligned for storage offloading; pairs this with modality-separated multimodal routing and a large-scale **Muon** optimizer recipe.
+- **Systems for higher utilization and lower stalls (Section 3)**: For inference, **MFlashKV** offloads cold KV blocks asynchronously to SSD and hides I/O latency whenever reads finish within the lookahead window; high-throughput serving separates attention and FFN (AFD) with power-aware tuning, while low-latency serving uses persistent megakernels and a dedicated indexer chip. For training, sparse context parallelism, async hot-expert replication, and three-level vision load balancing eliminate synchronization stalls.
+- **Pre-training and post-training scaling (Sections 4–5)**: Pre-training and mid-training run with zero loss spikes; post-training uses **Scale-out-then-Scale-in**, training 28 domain experts in parallel and merging them into one model via multi-teacher on-policy distillation (MOPD). Mid-training and RL post-training use **20%** and **21%** of pre-training compute respectively, with gains continuing to scale.
+- **Empirical results and limitations (Sections 6–7)**: M4 ranks first among open-weight models on **27 of 30** benchmarks and completes an end-to-end sparse attention accelerator on commercial EDA and FPGAs, while candidly noting remaining gaps in deep software engineering, everyday desktop interaction latency, and minor multi-teacher merge losses.
 
 <div align="center">
   <img src="./images/16-m4-02-rl-scaling-overview.png" alt="MiniMax-M4 Scale-out-then-Scale-in post-training overview and RL scaling curve" width="820">
@@ -47,7 +48,7 @@ This outcome does not come from a single trick. It treats model architecture, ac
 
 ## 2. Hardware-Aware Model Architecture: MSA2, Native Multimodality, and Muon
 
-Before examining each component, the table below summarizes MiniMax-M4's core specifications (from Sections 2 and 4.2 of the report):
+This section focuses on a central architectural question: under million-token contexts and native multimodal inputs, how can the model itself reduce KV memory and memory traffic while staying stable at trillion-parameter scale? Before examining each component, the table below summarizes MiniMax-M4's core specifications (from Sections 2 and 4.2 of the report):
 
 | Component | MiniMax-M4 Specification | Key Design Rationale |
 | :--- | :--- | :--- |
@@ -539,7 +540,7 @@ For interactive agents and RL long tails requiring minimal single-request ($B=1$
 
 ## 4. From 24K to 1M: Pre-Training and Three-Stage Mid-Training
 
-Built on the architecture and training stack above, MiniMax-M4's pre-training and mid-training recipe smoothly extends context length and bridges into multi-turn agentic distributions.
+Built on the architecture and training stack above, this section examines how a 2.74T sparse multimodal model extends smoothly from 24K to 1M context and transitions into multi-turn agentic distributions without loss spikes.
 
 ### 4.1 Pre-Training: Native Multimodality and Sparse Attention from Scratch
 
