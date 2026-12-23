@@ -9,7 +9,7 @@ Let's start with a set of measured results that illustrate the payoff of this co
 When deployed on **Huawei Ascend 950DT** accelerators and compared against contemporaneous open-weight models running on flagship **NVIDIA GB200 / GB300** systems, the hardware gap on paper is stark. Relative to NVIDIA GB300, the Ascend 950DT provides half the **HBM (High Bandwidth Memory)** capacity (144 GB vs. 288 GB, determining how much model weight and context fit on a single chip), half the HBM bandwidth (4 TB/s vs. 8 TB/s, determining how fast weights and cache are read each step), **0.20×** the **FP8 (8-bit floating point)** peak compute (1 PF vs. 5 PF, where PF denotes PFLOPS, or quadrillion floating-point operations per second), and **0.13×** the **FP4 (4-bit floating point)** peak compute (2 PF vs. 15 PF).
 
 Yet in real serving benchmarks, the 2.74T M4 running on Ascend 950DT reached **1,589 tokens/s/chip** in aggregate throughput at **100 tokens/s/user** decode speed. Both metrics are straightforward:
-- **`tokens/s/chip` (per-chip throughput)**: `chip` refers to a single AI accelerator. When serving dozens or hundreds of concurrent requests, one chip generates 1,589 tokens per second in total, which directly governs serving cost.
+- **`tokens/s/chip` (per-chip normalized throughput)**: `chip` refers to a single AI accelerator. At the 100 tokens/s/user operating point, total decode throughput across the multi-chip supernode deployment normalizes to **1,589 tokens/s/chip** (even at 4 bits per parameter, 2.74T weights take ~1.37 TB, far exceeding one 144 GB Ascend 950DT HBM).
 - **`tokens/s/user` (per-user decode speed)**: the token streaming rate experienced by each user. At 100 tokens/s, generation is far faster than human reading speed, which governs interactive responsiveness.
 
 Despite trailing by several multiples on raw hardware specs, M4 on Ascend 950DT matched or surpassed smaller open-weight models running on NVIDIA GB300 (such as the 1.6T DeepSeek-V4-Pro and 0.75T GLM-5.3), and outperformed all NVIDIA GB200 baselines.
@@ -23,36 +23,20 @@ This outcome does not come from a single trick. It treats model architecture, ac
 
 ---
 
-## 1. Learning Objectives and Core Takeaways
+## 1. Two Physical Walls and Executive Summary
 
-### 1.1 Two Physical Walls of the Long-Horizon Agent Era
+### 1.1 Two Reinforcing Physical Walls
 
-Why do earlier LLM designs struggle in long-horizon agentic workloads? The report highlights two mutually reinforcing bottlenecks in its introduction:
+1. **HBM capacity**: If model weights and every active request's **KV Cache (Key-Value Cache)** stay resident in HBM, multi-turn tool calls expand cache size steadily, starving concurrency, raising serving costs, and slowing RL rollouts. (KV Cache reuses past key/value vectors; new queries still compute attention.)
+2. **RL compute and interference**: Reaching frontier performance across coding, research, finance, computer use, and chip design requires massive long-horizon interaction. Mixing domains with very different horizons, tool protocols, and reward shapes causes conflicting gradients, while long rollouts lower cluster utilization.
 
-1. **The HBM Capacity Wall**: During inference, on-chip HBM must hold two things at once: **model weights** and the **KV Cache (Key-Value Cache)** for all active requests. You can think of the KV Cache as a scratchpad in memory that stores past key and value vectors so the model does not recompute attention over all prior tokens on every step. In agent tasks involving dozens or hundreds of tool calls, each request's KV Cache grows steadily; meanwhile, the 2.74T model weights already consume a large share of memory. The limited room left for KV Cache drastically reduces concurrency per chip, raising online serving costs and slowing down RL rollout collection.
-2. **The RL Compute and Interference Wall**: Reaching frontier performance across coding, research, finance, computer use, and chip design demands massive long-horizon environment interaction and RL compute. Mixing dozens of domains with vastly different horizon lengths, tool protocols, and reward shapes into a single training run causes conflicting optimization signals, while long rollouts drive down cluster utilization.
+### 1.2 Executive Summary
 
-### 1.2 Learning Objectives
-
-Organized around these constraints, this chapter examines seven core questions:
-
-1. **Hardware-aware sparse attention**: Why does computing fewer tokens in long contexts not automatically mean running faster? How are MSA2's head ratio, head dimension, block size, and lookahead depth derived from hardware characteristics?
-2. **Low-precision training and optimizer stability**: Why does M4 drop inverse rotation for Values under BF16/FP8 precision? Why do shallow and deep layers suffer from under-scaled Muon updates, and how does a custom 10-step Newton–Schulz schedule fix it?
-3. **Training and inference infrastructure**: How can a million-token KV Cache be offloaded to **SSD (Solid-State Drive)** without adding decode latency? When kernels saturate chip compute and hit the **Power Wall**, why can optimizing upstream kernel energy speed up downstream kernels?
-4. **Native multimodality and modality-separated routing**: How are images and videos compressed in a unified vision framework and interleaved with text? Why do visual tokens create load hotspots in MoE layers, and how is this prevented?
-5. **Transitioning from 24K to 1M**: How do you pre-train with sparse attention from scratch, then smoothly extend context to 1M tokens and five controllable reasoning effort levels via three-stage mid-training?
-6. **Scale-out-then-Scale-in post-training**: How do you automatically synthesize cheat-resistant RL tasks? Why train 28 domain-specialized RL experts in parallel and merge them via multi-teacher on-policy distillation?
-7. **3T-scale post-training systems**: When a 2.74T model meets million-token contexts, 40+ expert scoring models, and dozens of external agent harnesses, how do predictive scheduling, delta hot-switching, and prefix-tree training keep the cluster busy?
-
-### 1.3 Executive Summary
-
-Before diving into details, here are the five core pillars of MiniMax-M4:
-
-- **Breaking the memory wall**: Shared-KV fine-grained sparse attention (MSA2) shrinks per-token KV cache footprint to 1/4 of the original MSA. Combined with 2-layer lookahead block selection and 4 KiB page-aligned asynchronous SSD caching (MFlashKV), M4 exceeds HBM capacity without hurting decode latency.
-- **Breaking the compute and power walls**: Training eliminates synchronization stalls via sparse context parallelism, asynchronous hot-expert replication, and three-level vision load balancing. Inference separates attention and FFN for high throughput with power-aware kernel tuning, and uses persistent megakernels with a dedicated indexer chip for ultra-low latency.
-- **Post-training methodology**: Using a **Scale-out-then-Scale-in** strategy, M4 trains 28 domain-specialized experts in parallel to push vertical ceilings, then merges them into one general model via multi-teacher on-policy distillation. Mid-training and RL post-training consume only **20%** and **21%** of pre-training compute respectively, with zero loss spikes and non-saturating scaling curves.
-- **Low-level details that matter**: Stability at 2.74T relies on several subtle choices: tuning AdamW's $\varepsilon$ to damp LM Head residual drift, jointly penalizing reasoning length and turn count, lowering Muon momentum $\beta$ during distillation, and expanding distillation horizons in stages.
-- **Balanced assessment**: M4 ranks first among open-weight models on 27 of 30 standard benchmarks and completes an end-to-end sparse attention accelerator design on commercial EDA tools and FPGAs. At the same time, the report candidly notes remaining gaps versus top proprietary models on deep software engineering, sluggish daily desktop interaction speed, and minor merge losses across experts.
+- **Memory wall**: MSA2 shrinks per-token KV cache to 1/4 of original MSA. Combined with 2-layer lookahead block selection and 4 KiB page-aligned asynchronous SSD caching (MFlashKV), reads that finish within the lookahead window hide I/O latency and extend capacity beyond HBM.
+- **Compute and power walls**: Training removes stalls via sparse context parallelism, async hot-expert replication, and three-level vision load balancing. Inference separates attention and FFN with power-aware tuning for throughput, and uses persistent megakernels with a dedicated indexer chip for low latency.
+- **Post-training paradigm**: **Scale-out-then-Scale-in** trains 28 domain experts in parallel, then distills their capabilities into one general model via MOPD. Mid-training and RL post-training use only **20%** and **21%** of pre-training compute respectively, with zero loss spikes.
+- **Key low-level details**: Tuning AdamW's $\varepsilon$ to damp LM Head residual drift, jointly penalizing length and turn count, lowering Muon $\beta$ during distillation, and expanding distillation horizons in stages.
+- **Balanced assessment**: Ranks first among open-weight models on 27 of 30 benchmarks and completes an end-to-end sparse attention accelerator on commercial EDA and FPGAs, while candidly noting gaps on deep software engineering, everyday desktop UX, and minor multi-teacher merge losses.
 
 <div align="center">
   <img src="./images/16-m4-02-rl-scaling-overview.png" alt="MiniMax-M4 Scale-out-then-Scale-in post-training overview and RL scaling curve" width="820">
@@ -86,8 +70,8 @@ Before examining each component, the table below summarizes MiniMax-M4's core sp
 ### 2.1 From Hybrid Attention to MSA2: Hardware-Co-Designed Long Context
 
 > **Background: MHA, MQA, and Sparse Attention**
-> In standard **MHA (Multi-Head Attention)**, every query head has its own dedicated key head and value head, which makes KV Cache grow quickly with context length. **MQA (Multi-Query Attention)** lets all query heads share a single Key and Value head, reducing KV Cache by $1/H_q$.
-> Shrinking per-token KV size alone is not enough, however. At 1M context length, comparing each new token against all 1M historical tokens still incurs $O(N^2)$ compute. **Sparse attention** addresses this by running a lightweight scorer to pick the top few thousand most relevant tokens, then computing exact attention only over that small subset.
+> **MHA (Multi-Head Attention)** caches separate K and V per query head, while **MQA (Multi-Query Attention)** shares one K and V across all query heads. All else equal, MQA's KV Cache is about $1/H_q$ of MHA's (weights and activations do not shrink proportionally).
+> In long contexts, **single-step decode** (with KV Cache) computes dot products against $N$ historical keys in $O(N)$ time, while **full causal prefill** over $N$ tokens sums $1 + \dots + N$ steps for $O(N^2)$. **Sparse attention** uses a lightweight scorer to select a small subset of blocks so the Main Branch runs exact attention only over those tokens (2,048 below is the **Main Branch** budget; the Index Branch still scans compressed keys that grow with context).
 
 Readers of earlier chapters ([Chapter 10](../chapter10/chapter10_Inference.md) and [Chapter 4](../chapter4/chapter4_Architecture_and_Training_Details.md)) will recall two major paradigms for long-context attention: hybrid linear + softmax attention (as in MiniMax-01), and DeepSeek's **MLA (Multi-Head Latent Attention)** paired with **DSA/CSA (DeepSeek Sparse Attention / Compressed Sparse Attention)**. Figures 4 and 5 provide a quick visual comparison before we examine MSA2.
 
@@ -115,7 +99,7 @@ In MiniMax-M4, all 68 layers upgrade to **MSA2 (MiniMax Sparse Attention 2)**. I
   <p><em>Figure 7. Overview of MSA2. Left: 2-layer lookahead, where layer n's Index Branch reads the post-attention residual stream X'<sub>n−2</sub>. Middle: Softmax-pooled 4× key compression and max-based block scoring. Right: exact block-sparse attention with shared-KV MQA. Source: <a href="https://github.com/MiniMax-AI/MSA">MiniMax-AI/MSA</a> (docs/msa2-architecture.png).</em></p>
 </div>
 
-#### Improvement 1: Shared-KV MQA and Rotary-Free Values
+**Improvement 1: Shared-KV MQA and Rotary-Free Values**
 
 In the original MSA paper's experimental setup, attention uses GQA with $H_q = 64$ query heads, $H_{kv} = 4$ KV heads, and head dimension $d_h = 128$, storing **separate** Key and Value vectors per KV head. Each token therefore caches:
 
@@ -150,7 +134,7 @@ Keys retain the full 256 dimensions, while Values read only the rotary-free 192 
   <p><em>Figure 8. Positional encoding under shared KV: (a) DeepSeek-V4's VO-RoPE applies an inverse rotation R<sub>−i</sub> at the output to cancel absolute position, which suffers irreversible rounding errors under BF16/FP8 with outlier channels; (b) MiniMax-M4's MSA2 restricts Values to the 192 non-rotary dimensions, removing inverse rotation altogether. Based on DeepSeek-V4 (Sec 2.3.3) and MiniMax-M4 (Sec 2.1).</em></p>
 </div>
 
-#### Improvement 2: Decoupling Block Size from Compute Density ($B_k=16, k=128$)
+**Improvement 2: Decoupling Block Size from Compute Density ($B_k=16, k=128$)**
 
 Original MSA needed large blocks ($B_k=128$, $k=16$, 2,048 tokens total) to saturate GPU matrix units. Bundling 128 tokens together, however, wastes budget when relevant details are scattered thinly across a long document.
 
@@ -158,7 +142,7 @@ With Shared-KV MQA, 128 query heads are already stacked along the row dimension 
 
 Two hardware constraints stop MSA2 from going all the way down to token-level selection ($B_k=1$):
 1. **Top-K candidate count and index width**: At 1M ($2^{20}$) tokens, $B_k=1$ requires sorting over a million candidates. With $B_k=16$, there are $2^{20}/16 = 65{,}536 = 2^{16}$ candidate blocks, so every block ID fits neatly in a 16-bit unsigned integer.
-2. **Storage page alignment**: $16\ \text{tokens} \times 256\ \text{dims} \times 1\ \text{Byte (FP8)} = 4{,}096\ \text{Bytes} = 4\ \text{KiB}$, matching the standard physical page size of modern SSDs. This becomes crucial for SSD offloading in Section 3.3.
+2. **Storage page alignment**: $16\ \text{tokens} \times 256\ \text{dims} \times 1\ \text{Byte (FP8)} = 4{,}096\ \text{Bytes} = 4\ \text{KiB}$, exactly filling the system's 4 KiB read unit without pulling adjacent blocks. This becomes crucial for SSD offloading in Section 3.3.
 
 Given the selected block set $\mathcal{A}_i$, the Main Branch computes exact softmax attention over $\mathcal{S}_i = \{j : j \le i,\ j \in \bigcup_{b \in \mathcal{A}_i} \mathcal{B}_b\}$:
 
@@ -166,7 +150,7 @@ $$
 o_{h,i} = \sum_{j \in \mathcal{S}_i} \operatorname{softmax}_{j \in \mathcal{S}_i}\!\left(\frac{\langle q_{h,i}, k_j \rangle}{\sqrt{d_h}}\right) v_j
 $$
 
-#### Improvement 3: 4× Compressed Multi-Head Indexer (Exponent-Free Inference)
+**Improvement 3: 4× Compressed Multi-Head Indexer (Exponent-Free Inference)**
 
 Because all 128 main query heads share one selected block set $\mathcal{A}_i$, the Index Branch uses $H_I=16$ index query heads and 1 index key head with dimension $d_I=128$ (RoPE on the first 64 dims):
 
@@ -188,7 +172,7 @@ $$
 
 Two practical details stand out. First, the **sink block** (first block of the sequence) and the **local block** containing the current query are always pinned into $\mathcal{A}_i$, preventing accuracy drops from losing Attention Sink tokens. Second, inference scoring uses only matrix multiplies and max reductions, with **zero `exp` evaluations**, avoiding nonlinear unit bottlenecks. During training, the Index Branch is detached from the backbone and optimized via a **KL (Kullback–Leibler) divergence** loss that aligns each index head with the averaged attention distribution of its assigned group of $H_q / H_I = 8$ main query heads.
 
-#### Improvement 4: 2-Layer Indexer Lookahead
+**Improvement 4: 2-Layer Indexer Lookahead**
 
 Waiting for layer $n$'s input $x_n$ before running index scoring, Top-K sorting, and KV prefetching puts all of that work on the critical path. MSA2 instead **shifts the Index Branch input of layer $n$ ($n \ge 2$) back by 2 layers ($m=2$)**, tapping the residual stream $x'_{n-2}$ between the attention block and MoE block of layer $n-2$:
 
@@ -216,14 +200,14 @@ def msa2_layer_forward(x_n, x_prime_prev2, layer_idx, kv_cache, idx_cache):
     k_I_comp = attention_pool_4x(k_I, q_hat)           # [N/4, 128], 4x smaller cache
     idx_cache.append(k_I_comp)
 
-    # Each 16-token block holds 4 compressed keys; max over 16 heads and 4 windows (no exp)
-    scores = matmul(q_I, idx_cache.T) / (128 ** 0.5)   # [N, 16, num_blocks, 4]
+    # Each 16-token block holds 4 compressed keys; reshape by block, then max over heads/windows (no exp)
+    scores = (q_I @ idx_cache.T / (128 ** 0.5)).reshape(q_I.shape[0], 16, -1, 4)  # [N, 16, num_blocks, 4]
     block_scores = scores.amax(dim=(1, 3))             # [N, num_blocks]
     selected_blocks = topk_with_sink_and_local(block_scores, k=128)  # [N, 128]
 
-    # 3. Main Branch: Shared-KV MQA + Rotary-Free Value
+    # 3. Main Branch: Shared-KV MQA + Rotary-Free Value (per-head K-Norm after projection)
     q = rope_norm(W_Q(rms_norm_n(x_n)))                # [N, 128, 256]
-    c = W_KV(rms_norm_n(x_n))                          # [N, 256] single shared vector
+    c = k_norm(W_KV(rms_norm_n(x_n)))                  # [N, 256] single shared vector
     kv_cache.append(c)                                 # 4 KiB per 16-token block in FP8
 
     # 4. Exact attention over 128*16 = 2048 tokens; V takes only the 192 non-rotary dims
@@ -286,7 +270,7 @@ MiniMax-M4 uses Muon throughout training, introducing four adaptations for stabi
 1. **Matching AdamW update magnitude**: Each orthogonalized $m \times n$ update is scaled by $0.2\sqrt{\max(m, n)}$ so its **RMS (Root Mean Square)** magnitude matches AdamW's ~`0.2`, simplifying hyperparameter tuning. Per-head **QK-Norm** normalizes queries and keys before attention dot products to prevent logit spikes.
 2. **Heterogeneous parameter groups**: Muon updates 2D matrix parameters in the LLM backbone, while embeddings, **LM Head**, non-matrix parameters, and the **entire ViT** remain on AdamW. Because the ViT is initialized from an AdamW-pretrained checkpoint, switching it to Muon during joint pre-training degrades downstream vision quality.
 3. **Orthogonalizing along semantic matrix boundaries**: Fused implementations pack multiple logical matrices together (e.g., QKV projections, SwiGLU gate+up `fc1`). Orthogonalizing them jointly mixes singular values across distinct heads or branches. M4 splits QKV by head, `fc1` into gate and up, MTP fusion into embedding and hidden projections, and MSA2 index queries by head, orthogonalizing and scaling each block using its true dimensions before reassembly.
-4. **10-step Newton–Schulz schedule for small singular values**: Under **TF32 (TensorFloat-32)**, even 10 iterations of Polar Express left update RMS far below 0.2 in certain early and late layers because their momentum matrices contained normalized singular values as small as $10^{-5}$. M4 optimized a custom 10-step quintic polynomial schedule (Appendix C, Table 3 of the paper):
+4. **10-step Newton–Schulz schedule for small singular values**: Under **TF32 (TensorFloat-32)**, even 10 iterations of Polar Express left update RMS far below 0.2 in certain early and late layers because their momentum matrices contained normalized singular values as small as $10^{-5}$. M4 optimized a custom 10-step quintic polynomial schedule (Appendix C, Table 3 of the paper). Before iterating, **the input matrix is scaled so all singular values lie below 1** and oriented along its smaller dimension (transposed if needed) as $X_0$:
 
 $$
 X_k = a_k X_{k-1} + b_k (X_{k-1} X_{k-1}^\top) X_{k-1} + c_k (X_{k-1} X_{k-1}^\top)^2 X_{k-1}, \qquad k=1,\dots,10
@@ -303,7 +287,7 @@ As shown in Figure 10, this schedule maps singular values down to $10^{-5}$ clos
 
 Section 2.4 of the paper is short, yet covers three decisions that directly govern stability and serving efficiency at 2.74T scale.
 
-#### 1) Modality-Separated MoE Load Balancing
+**1) Modality-Separated MoE Load Balancing**
 
 In natively multimodal MoE models, visual tokens from the same image (such as sky or background patches) are often highly similar. Under standard **Token-Choice** routing, they pile onto a handful of experts, creating severe hotspots that stall multi-chip synchronization.
 
@@ -315,22 +299,22 @@ In natively multimodal MoE models, visual tokens from the same image (such as sk
 </div>
 
 M4 therefore separates routing by modality:
-- **Text tokens (Token-Choice + stateful bias)**: Following auxiliary-loss-free balancing, a dynamic per-expert bias $b_e$ is added only during expert selection, while gating weights normalize over the unbiased affinity $s_{i,e} = \sigma(\ell_{i,e})$:
+- **Text tokens (Token-Choice + stateful bias)**: Text tokens select Top-$k$ experts using biased affinities $s_{i,e} + b_e$ ($s_{i,e} = \sigma(\ell_{i,e})$), then compute gating weights from the **unbiased** affinities:
 
 $$
 \mathcal{E}_i = \operatorname{TopK}_e(s_{i,e} + b_e,\ k), \qquad g_{i,e} = \gamma \frac{s_{i,e}}{\sum_{e' \in \mathcal{E}_i} s_{i,e'}}
 $$
 
   Bias updates use a **bounded signed imbalance counter**: consecutive imbalances in the same direction scale up the update step (capped to prevent overshoot), while sign reversals trigger a corrective update and reset the counter.
-- **Visual tokens (Block-wise Expert-Choice)**: Each maximal contiguous run of visual tokens forms a bidirectional block $\mathcal{B}$. Within $\mathcal{B}$, every expert independently selects its top-$c_{\mathcal{B}}$ tokens and weights are normalized per token:
+- **Visual tokens (Block-wise Expert-Choice)**: Each maximal contiguous run of visual tokens forms a bidirectional block $\mathcal{B}$. **Each expert selects its top-$c_{\mathcal{B}}$ tokens inside $\mathcal{B}$; for each token, gating weights are then normalized across the experts that selected it** (unselected pairs have zero weight):
 
 $$
 c_{\mathcal{B}} = \min\!\left(\left\lceil \frac{k|\mathcal{B}|}{E} \right\rceil,\ |\mathcal{B}|\right), \qquad \mathcal{S}_e = \operatorname{TopK}_{i \in \mathcal{B}}(s_{i,e},\ c_{\mathcal{B}}), \qquad g_{i,e}^{\text{EC}} = \gamma \frac{s_{i,e}}{\sum_{e': i \in \mathcal{S}_{e'}} s_{i,e'}}
 $$
 
-  To prevent visual tokens from skewing text routing, **only text tokens contribute to load statistics for updating $b_e$ and auxiliary balancing losses**.
+  To prevent visual tokens from skewing text routing, **only text tokens contribute to expert load statistics for updating $b_e$ and computing the auxiliary load-balancing loss**.
 
-#### 2) Mixed-Precision QAT from 1M Mid-Training Through RL
+**2) Mixed-Precision QAT from 1M Mid-Training Through RL**
 
 > **Background: PTQ vs. QAT**
 > **PTQ (Post-Training Quantization)** trains in high precision (e.g., BF16) and compresses weights/activations to FP8 or FP4 only before deployment, risking accuracy loss. **QAT (Quantization-Aware Training)** simulates low-precision quantization during the forward pass so the model adapts to rounding errors and matches serving precision across training, RL rollouts, and deployment.
@@ -340,10 +324,10 @@ M4 enables QAT continuously from **1M mid-training** through **SFT (Supervised F
 - **Non-routed linear layers (attention projections, shared experts)**: Use **FP8**. All backward linear layers run BF16 **GEMM (General Matrix Multiplication)** using dequantized forward operands for consistency with the quantized forward pass.
 - **Sparse attention and indexer**: Main attention stores `q, k, v` in unscaled **FP8 E4M3**. Indexer queries and keys undergo block-scaled **FP4 quantization**, then dequantize to BF16 for score computation so sparse selection trains under indexer quantization noise. Backward Value gradients reconstruct probabilities $P$ from recomputed scores, saved **log-sum-exp** statistics, and replayed scaling statistics, matching forward FP8 rounding (inspired by Attn-QAT).
 
-#### 3) Draft Model Switch and Temperature-Free YaRN
+**3) Draft Model Switch and Temperature-Free YaRN**
 
 > **Background: Speculative Decoding and Draft Models**
-> Autoregressive decoding emits one token at a time. **Speculative decoding** pairs the 2.74T target model with a lightweight **draft model** that guesses 4–6 future tokens quickly, which the target model verifies in **one parallel forward pass**. Accepted tokens are emitted together while keeping the output distribution mathematically identical to the target model.
+> A lightweight **draft model** proposes multiple candidate tokens quickly, and the target model verifies them in **one parallel forward pass**. Standard speculative sampling accepts candidates probabilistically and **resamples from a corrected residual distribution on rejection**, preserving the target distribution exactly. More accepted tokens per step mean fewer target-model calls.
 
 - **Switching from MTP to a 5-layer DSpark draft model**: Pre-training uses a single-layer MTP module (analogous to DeepSeek MTP in [Chapter 10](../chapter10/chapter10_Inference.md)) to accelerate backbone convergence. Starting at 1M mid-training, M4 replaces it with a **5-layer dense DSpark draft model** through all post-training stages. Following DeepSeek-V4.1-Flash, **DSpark gradients are not backpropagated into the main model**, preventing draft objectives from perturbing backbone representations.
 
@@ -399,7 +383,7 @@ As the paper emphasizes, **selecting fewer tokens does not automatically make sp
    \text{IO}_{\text{atomic}}^{\text{separate}} = 8 H_{kv} N T (d_k + d_v)
    $$
 
-   That is **4×** larger than the inner-loop $K, V$ read traffic. Because Key and Value share one tensor, MSA2 **fuses $dK$ and $dV$ contributions on chip before issuing a single atomic add** to the shared buffer, lowering atomic traffic to $\text{IO}_{\text{atomic}}^{\text{shared}} = 8 H_{kv} N T d_k$ (~43% less atomic contention).
+   That is **4×** larger than the inner-loop $K, V$ read traffic. Because Key and Value share one tensor, MSA2 **fuses $dK$ and $dV$ contributions on chip before issuing a single atomic add** to the shared buffer, lowering global atomic logical read/write traffic to $\text{IO}_{\text{atomic}}^{\text{shared}} = 8 H_{kv} N T d_k$ (~43% reduction).
 
 4. **$B_k = 16$ and 32-bit Packed Top-K**
    Beyond matching 4 KiB SSD pages, the 65,536 candidate blocks at 1M context let MSA2 pack each order-preserving **FP16** block score with its 16-bit block ID into a single **32-bit integer key**, enabling native 32-bit comparisons and subgroup reductions for fast Top-K.
@@ -416,7 +400,7 @@ Figure 13 compares core sparse attention kernel throughput (MSA = 1×) across QS
 > **Background: Parallelism Schemes and Efficiency Metrics**
 > Training a 2.74T model spans thousands of accelerators ([Chapter 8](../chapter8/chapter8_Distributed_Training.md)):
 > - **DP (Data Parallelism)**: replicates weights across ranks, each processing different samples.
-> - **PP / VPP (Pipeline / Virtual Pipeline Parallelism)**: partitions the 68 layers across stages; **1F1B (One Forward One Backward)** interleaves forward and backward micro-batches to shrink memory and pipeline bubbles.
+> - **PP / VPP (Pipeline / Virtual Pipeline Parallelism)**: partitions the 68 layers across stages; **1F1B (One Forward One Backward)** alternates forward and backward passes in steady state to reduce live activations; combining it with **VPP** interleaved scheduling further shrinks pipeline bubbles.
 > - **TP (Tensor Parallelism)**: shards individual layer matrices across chips.
 > - **EP (Expert Parallelism)**: distributes the 384 MoE experts across chips; `Dispatch` sends tokens to target experts and `Combine` returns results.
 > - **CP (Context Parallelism)**: splits a 1M-token sequence along sequence length across ranks.
@@ -425,7 +409,7 @@ Figure 13 compares core sparse attention kernel throughput (MSA = 1×) across QS
 
 In synchronous training, any slow rank stalls the entire cluster at barriers. M4 removes stragglers across four layers:
 
-#### 1) Decoupled ViT–LLM Scheduling and Reworked UltraEP
+**1) Decoupled ViT–LLM Scheduling and Reworked UltraEP**
 
 ViT is replicated on all ranks and decoupled from the LLM backbone: each step runs the global batch's visual forward pass first, enters the LLM **Interleaved Combined-1F1B** pipeline (with EP and CP), and finishes with ViT activation recomputation and backward overlapped against LLM `all-gather` and gradient reduction.
 
@@ -440,7 +424,7 @@ To tame MoE hotspots, M4 reworks **UltraEP** (per-microbatch, per-layer dynamic 
   <p><em>Figure 14. M4 training scheduler: (a) decoupled ViT and Interleaved Combined-1F1B pipeline (PP=4, VPP=2, 8 micro-batches); (b) fine-grained overlap of compute, DeepEP, and UltraEP copy-engine streams within one F&B block. Source: MiniMax-M4 Technical Report, Figure 7.</em></p>
 </div>
 
-#### 2) Three-Level Cascaded ViT Load Balancing
+**2) Three-Level Cascaded ViT Load Balancing**
 
 Because image resolutions and video lengths vary wildly, M4 cascades three toggleable balancing levels (Figure 15):
 - **Level 1 (DP-level)**: Exchanges lightweight metadata before reading pixel data, reassigning full samples across DP replicas by estimated ViT cost with step-rotating tie-breaking so heavy samples do not always land on Rank 0.
@@ -452,7 +436,7 @@ Because image resolutions and video lengths vary wildly, M4 cascades three toggl
   <p><em>Figure 15. Three-level cascaded vision load balancing illustrated with an oversized single image: DP sample reordering, image-level min-heap LPT migration, and on-demand token-level ViT-CP. Source: MiniMax-M4 Technical Report, Figure 8.</em></p>
 </div>
 
-#### 3) MagiSparse Context Parallelism and KL Backward Prefetch
+**3) MagiSparse Context Parallelism and KL Backward Prefetch**
 
 Built on MagiAttention, **MagiSparse** provides padding-free balanced sharding for the "indexer–sparse attention–KL" pattern and overlaps independent stages of MSA2's two branches (Figure 16): forward overlaps index-key exchange with main projections, and main KV exchange with index scoring + Top-K; backward mirrors this overlap.
 
@@ -463,7 +447,7 @@ With core-attention recomputation enabled, the indexer's KL backward depends onl
   <p><em>Figure 16. Two-branch compute–communication overlap for MSA2 forward and backward passes in MagiSparse context parallelism. Source: MiniMax-M4 Technical Report, Figure 9.</em></p>
 </div>
 
-#### 4) Fault-Time Decomposition, MGraph, and Automated Diagnosis
+**4) Fault-Time Decomposition, MGraph, and Automated Diagnosis**
 
 At multi-thousand-chip scale, collective timeouts, **ECC (Error-Correcting Code)** errors, and NaNs from **SDC (Silent Data Corruption)** occur routinely. Lost time per incident decomposes as:
 
@@ -483,28 +467,28 @@ The 1,589 tokens/s/chip and 100 tokens/s/user results on Ascend 950DT rest on fi
 > 1. **Prefill**: processes the entire prompt (e.g., 100K tokens) in parallel to build the initial KV Cache. Large GEMMs make it **compute-bound**; key metric is Time to First Token (TTFT).
 > 2. **Decode**: generates one token per step autoregressively, reading model weights and selected KV Cache repeatedly. It is **memory-bound**; key metrics are per-user speed and aggregate throughput.
 
-#### 1) Three Optimizations on Domestic Supernodes (Zhenwu M890 and Ascend 950DT)
+**1) Three Optimizations on Domestic Supernodes (Zhenwu M890 and Ascend 950DT)**
 
 - **Speculative online Softmax (~10% MSA2 speedup)**: Standard online Softmax updates the running max $m$ and rescales the accumulator for every KV block. Because indexer-selected blocks arrive **sorted by descending index score**, the first block almost always contains the true maximum. Exploiting the fact that online Softmax is invariant to the exact choice of reference $m$ (provided numerator and denominator share it), the kernel **assumes $m$ stays unchanged** and skips per-block reductions and rescaling, falling back only if violated (~10% speedup, zero accuracy loss).
 - **Disaggregated 2-layer lookahead indexer (~10% lower latency, <2% throughput cost)**: On supernodes with ultra-fast interconnects, communication windows are too short to hide indexing work. Offloading the indexer to a small dedicated chip group running in parallel trims ~10% latency at under 2% throughput overhead.
 - **TP GEMM compute–communication fusion (~8% additional latency drop)**: In small-batch decode, QK and O projections are bandwidth-bound. Fusing RMSNorm, RoPE, FP8 quantization, and KV writes into the QK GEMM (and fusing O GEMM with **Reduce-Scatter**) eliminates redundant HBM round-trips.
 
-#### 2) MFlashKV: Zero-Latency-Loss SSD Offloading via 4 KiB Alignment
+**2) MFlashKV: Asynchronous SSD Offloading via 4 KiB Alignment**
 
 > **Background: Why Can't Standard Models Put KV Cache on SSD?**
-> SSDs are orders of magnitude larger and cheaper than HBM, but far slower. Fetching missing KV blocks on demand stalls compute; worse, SSDs read in **4 KiB** physical pages, so scattered small reads cause severe **read amplification**.
+> SSDs are orders of magnitude larger and cheaper than HBM, but far slower. Fetching missing KV blocks on demand stalls compute; worse, the system issues reads in **4 KiB** page units, so scattered small reads cause **read amplification**.
 
 **MFlashKV** resolves both bottlenecks via model–storage co-design (Figure 17):
 - **Hot/cold tiering**: Full historical KV resides on local or remote SSDs; HBM keeps only active **compressed indexes**, pinned sink/local blocks, and hot KV blocks.
-- **2-layer lookahead planning and zero read amplification**: Once layer $n-2$'s indexer emits layer $n$'s block IDs, the planner deduplicates across queries, checks HBM hits, and reserves slots only for missing cold blocks. Because each 16-token FP8 KV block is exactly **4 KiB**, every SSD read aligns 1:1 with an HBM slot with zero read amplification.
-- **GPU-driven dual-kernel async I/O**: To avoid per-request **CPU** overhead, a **Submission Kernel** issues batched async SSD reads and exits immediately (no busy polling kernel), while a **Completion Kernel** verifies readiness right before layer $n$ attention runs. SSD latency is hidden behind two layers of compute.
+- **2-layer lookahead planning and zero read amplification**: Once layer $n-2$'s indexer emits layer $n$'s block IDs, the planner deduplicates across queries, checks HBM hits, and reserves slots only for missing cold blocks. Because each 16-token FP8 KV block is exactly **4 KiB**, each block fills one 4 KiB system page read exactly without fetching adjacent blocks.
+- **GPU-driven dual-kernel async I/O**: To avoid per-request **CPU** overhead, a **Submission Kernel** issues batched async SSD reads and exits immediately (no busy polling kernel), while a **Completion Kernel** verifies readiness right before layer $n$ attention runs. Reads completing within the two-layer lookahead window hide I/O latency, while late blocks still cause attention to wait until all selected blocks are ready (without changing selection).
 
 <div align="center">
   <img src="./images/16-m4-10-mflashkv-timeline.png" alt="MFlashKV lookahead and async SSD prefetch timeline" width="780">
-  <p><em>Figure 17. MFlashKV timeline: layer n−2 selects blocks for layer n, and separate Submission/Completion kernels hide async SSD reads under intervening layers with no persistent polling kernel. Source: MiniMax-M4 Technical Report, Figure 11.</em></p>
+  <p><em>Figure 17. MFlashKV timeline: layer n−2 selects blocks for layer n, and separate Submission/Completion kernels overlap async SSD reads with intervening layers (late reads still wait). Source: MiniMax-M4 Technical Report, Figure 11.</em></p>
 </div>
 
-#### 3) Attention–FFN Disaggregation (AFD) and Why EP16 Wins
+**3) Attention–FFN Disaggregation (AFD) and Why EP16 Wins**
 
 On non-supernode clusters targeting high decode throughput, colocating attention and MoE creates an asymmetry: attention favors smaller batches due to latency and memory, whereas 384-choose-4 MoE needs large token batches to amortize reading expert weights.
 
@@ -514,7 +498,7 @@ $$
 I_{\text{FFN}}(n_e) = \frac{6 h f n_e}{3 \beta_4 h f + c n_e} = \frac{I_{\max}\, n_e}{n_e + n_{1/2}}, \qquad n_{1/2} = \frac{3\beta_4 h f}{c}
 $$
 
-When $n_e \ll n_{1/2}$, latency is dominated by weight reads, so batching more tokens adds almost no delay. **AFD (Attention–FFN Disaggregation)** splits chips into an Attention pool ($R_A$ chips) and an FFN pool ($g$ groups of width **EP16**, $R_F = 16g$ chips), pipelining micro-batches so $n_e^{\text{AFD}} \approx b R_A / (12g)$ tokens reach each expert:
+When $n_e \ll n_{1/2}$, latency is dominated by weight reads, so batching more tokens adds almost no delay. **AFD (Attention–FFN Disaggregation)** splits chips into an Attention pool ($R_A$ chips) and an FFN pool ($g$ groups of width **EP16**, $R_F = 16g$ chips), pipelining micro-batches giving mean expert load $n_e^{\text{AFD}} = s K b R_A / (g E)$ under balanced routing ($b$: micro-batch requests per attention rank; $s$: routed tokens per request in this step). With $K=4, E=384$, this equals $s b R_A / (96g)$, simplifying to $b R_A / (12g)$ only when $s=8$:
 1. **Cross-microbatch fused shared expert**: Shared experts stay on Attention chips, and outputs across multiple micro-batches fuse into one large GEMM while remote routed experts run.
 2. **Saturated small-batch MSA2 and INT8 Combine**: Quantizing `Combine` activations to **INT8** halves return communication volume vs. 16-bit.
 3. **Two-level load balancing**: Balances A/F pool sizes coarsely and adjusts micro-batch counts/sizes dynamically inside the flat FFN memory region.
@@ -525,7 +509,7 @@ When $n_e \ll n_{1/2}$, latency is dominated by weight reads, so batching more t
   <p><em>Figure 18. Analytical FFN vs. INT8 Combine cost across EP8, EP16, and EP32. Normalized per expert (right), all three hit the same communication wall before the FFN compute roofline, explaining why EP32 cannot increase effective tokens per expert. Source: MiniMax-M4 Technical Report, Figure 12.</em></p>
 </div>
 
-#### 4) Power-Aware Programming Under the Power Wall
+**4) Power-Aware Programming Under the Power Wall**
 
 > **Background: What Is the Power Wall?**
 > Every AI chip has a thermal design power (TDP) cap. Once memory stalls and communication bubbles are eliminated, sustained full utilization hits TDP before theoretical peak FLOPs, triggering automatic hardware **clock throttling**.
@@ -539,7 +523,7 @@ Because dynamic power scales as $P_{\text{dyn}} \propto f_{\text{clk}}^{\kappa}$
 - **Minimize energy per op $E_{\text{op}}$ to buy downstream frequency**: Re-tiling and optimizing layout/reuse for the Attention Output projection alone reduced **multi-layer prefill latency by nearly 6%, with over half the gain coming from untouched downstream kernels**.
 - **Pipeline power budgeting and ABBA benchmarking**: Trim concurrent compute when communication sits on the critical path, and evaluate candidate kernels end-to-end in **ABBA order** (A, B, B, A) while logging actual clock frequencies to cancel thermal/frequency drift.
 
-#### 5) Fast MegaEngine: Persistent Megakernel Chains for Ultra-Low Latency
+**5) Fast MegaEngine: Persistent Megakernel Chains for Ultra-Low Latency**
 
 For interactive agents and RL long tails requiring minimal single-request ($B=1$) latency, M4 introduces **Fast MegaEngine**:
 - **136 persistent megakernels**: Under TP=8, each layer splits into just **2 persistent kernels** per chip (Attention and MoE; 136 total, plus 1 on the indexer chip). Producer warps stream weights and KV asynchronously while consumer warps drive GEMMs.
@@ -625,7 +609,7 @@ MSynth scales without human bottlenecks through one wide pipeline, three targete
 3. **Mill: Four-stage context-isolated refinement loop**
    Automated tasks still risk **FN (False Negatives)** (valid solutions rejected by vague specs or brittle assertions) and **FP (False Positives)** (wrong or cheating solutions passed by weak tests).
 
-   **Mill** locks `instruction.md` and `environment/`, allowing edits only to `tests/`, `alternatives/` (valid alternate solutions), and `traps/` (single-requirement violations). Three context-isolated agents (Author, Solver, Reviewer) and two deterministic modules execute four stages (Figure 21):
+   **Mill** holds `instruction.md` and `environment/` fixed, mainly revising `tests/`, `alternatives/` (valid alternate solutions), and `traps/` (single-requirement violations), with guarded edits to execution hooks or reference patches allowed only when they contradict the spec. Three context-isolated agents (Author, Solver, Reviewer) and two deterministic modules execute four stages (Figure 21):
    - **Stage 1 (Requirement-driven authoring)**: The Author works **blind to reference patch and original tests** first to decompose requirements and write an alternate solution, then opens the tests to craft behavioral assertions, restore regressions, and build one trap per requirement.
    - **Stage 2 (Mechanical hard gate)**: Harbor verifies that the reference solution passes twice (`=1`), no-op fails (`=0`), **every trap fails (suppressing FP)**, and **every alternative passes (suppressing FN)**.
    - **Stage 3 (Blind trajectory audit)**: Blind Solvers attempt the task, and a blind Reviewer inspects traces against a structured defect/cheat checklist (unsolvable specs, future Git history, build leftovers, network access, test tampering), labeling each attempt `correct`, `FN`, or `FP`.
@@ -633,7 +617,7 @@ MSynth scales without human bottlenecks through one wide pipeline, three targete
 
 <div align="center">
   <img src="./images/16-m4-14-mill-refinement.png" alt="Mill four-stage automated task verification and refinement loop" width="820">
-  <p><em>Figure 21. Mill refinement workflow: locking prompt and base image, running blind Author alternatives/traps → mechanical gates → blind Solver/Reviewer audits → deterministic state-machine routing to systematically reduce FN and FP rates. Source: MiniMax-M4 Technical Report, Figure 15.</em></p>
+  <p><em>Figure 21. Mill refinement workflow: Author writes an alternate solution blind before opening original tests to build traps, followed by mechanical gates, blind Solver/Reviewer audits, and state-machine routing. Source: MiniMax-M4 Technical Report, Figure 15.</em></p>
 </div>
 
 ### 5.2 28-Track Parallel Domain RL (Scale-Out): Stability and Efficiency Control
@@ -652,7 +636,7 @@ Mixing tasks with wildly different horizons, tool protocols, and reward structur
 | **Other Professional** | 2 | Legal & consulting; **IC (Integrated Circuit)** engineering |
 | **Total** | **28** | **7+ core domains; horizontally extensible to hundreds of tracks** |
 
-The base RL algorithm is MiniMax's **CISPO (Clipped Importance Sampling Policy Optimization)**. Unlike **PPO** or **GRPO** ([Chapter 14](../chapter14/chapter14_RLVR.md)), which clip the entire surrogate objective bilaterally, CISPO applies a one-sided upper clip and stop-gradient (`sg`) solely to the importance ratio $r_{i,t}(\theta) = \pi_\theta(y_{i,t}\mid x, y_{i,<t}) / \pi_{\text{roll}}(y_{i,t}\mid x, y_{i,<t})$, normalizing uniformly over total group tokens:
+The base RL algorithm is MiniMax's **CISPO (Clipped Importance Sampling Policy Optimization)**. Unlike **PPO-Clip** and original **GRPO** ([Chapter 14](../chapter14/chapter14_RLVR.md)), which cap policy-ratio gains based on advantage sign via $\min(rA, \operatorname{clip}(r, 1-\varepsilon, 1+\varepsilon)A)$, M4's CISPO applies an upper-bounded importance ratio $r_{i,t}(\theta) = \pi_\theta(y_{i,t}\mid x, y_{i,<t}) / \pi_{\text{roll}}(y_{i,t}\mid x, y_{i,<t})$ as a stop-gradient (`sg`) weight multiplying the token policy gradient, normalized over total group tokens:
 
 $$
 J_{\text{CISPO}}(\theta) = \mathbb{E}_{x,\{y_i\}_{i=1}^G \sim \pi_{\text{roll}}}\!\left[\frac{1}{\sum_{i=1}^G |y_i|} \sum_{i=1}^G \sum_{t=1}^{|y_i|} \operatorname{sg}\!\Big(\min\big(r_{i,t}(\theta),\, c\big)\Big)\, A_{i,t}\, \log \pi_\theta(y_{i,t}\mid x, y_{i,<t})\right]
@@ -660,7 +644,7 @@ $$
 
 RL runs in **FP4** to align with serving precision. The report highlights two critical stability details at 3T scale:
 
-#### 1) Damping LM Head Residual Drift with AdamW $\varepsilon$ and Fixing FP4 Lost Updates
+**1) Damping LM Head Residual Drift with AdamW $\varepsilon$ and Fixing FP4 Lost Updates**
 
 Writing the gradient of $-A_t \log \pi_\theta(y_t \mid x, y_{<t})$ with respect to row $k$ of the LM Head:
 
@@ -672,7 +656,7 @@ For unsampled tokens ($k \ne y_t$, the vast majority of the vocabulary), the gra
 
 Separately, in **FP4 RL**, small updates to FP32 master weights can round to zero when synced back to FP4, stalling early training. Two domain-selective mitigations are used: initializing directly from high-precision SFT master weights, or applying **stochastic rounding** during FP4 synchronization.
 
-#### 2) Joint Length + Turn-Count Quantile Penalty with Rank Preservation
+**2) Joint Length + Turn-Count Quantile Penalty with Rank Preservation**
 
 Using an effort-decayed coefficient $k(b) = k_0 \exp(-(b - b_{\min})/\tau)$ on reasoning length alone produced an unintended shortcut: **the model cut each turn short and made up for it with more tool-call turns**, fragmenting trajectories.
 
@@ -741,7 +725,7 @@ for batch_prompts, domain_ids in dataloader:
 
 Two optimization insights make MOPD work cleanly at 2.74T scale:
 
-#### 1) Lowering Muon Momentum $\beta$ from 0.95 to 0.80
+**1) Lowering Muon Momentum $\beta$ from 0.95 to 0.80**
 
 The pre-training default $\beta = 0.95$ caused severe **early overshoot** in MOPD, plateauing at `-0.060` log-prob gap instead of `-0.048`. Decomposing the gradient as $g_s = \mu_s^{\text{signal}} + \mu_s^{\text{bias}} + \xi_s$: in distillation, many matrix directions carry little real task signal, so long smoothing windows ($\beta = 0.95$) average out zero-mean noise $\xi_s$ while exposing weak persistent biases $\mu_s^{\text{bias}}$ that orthogonalization amplifies into **coherent parameter drift**. Theoretical prediction gives a 100-step noise-displacement ratio of `0.466×` when dropping $\beta$ from 0.95 to 0.80, matching the `0.464×` measured across all 64 MoE routers.
 
@@ -752,15 +736,15 @@ Because Muon's Nesterov update is $u_s = (1-\beta^2) g_s + \beta^2 m_{s-1}$, at 
   <p><em>Figure 24. Mean expert–student log-probability gap in MOPD across Muon momentum β values: β=0.95 overshoots and plateaus poorly, β=0.80 recovers rapidly to the optimum, and β=0.50 offers no extra gain. Source: MiniMax-M4 Technical Report, Figure 18.</em></p>
 </div>
 
-#### 2) Staged Horizon Expansion: >2.5× Compute Savings
+**2) Staged Horizon Expansion: >2.5× Compute Savings**
 
 Distilling full long-horizon trajectories from step zero causes **OOD (Out-of-Distribution) context drift**: tiny early student errors snowball in the second half of a trajectory, pushing states outside the expert's distribution where expert log-probs become systematically biased and dilute clean prefix gradients.
 
-By distilling **short prefixes first** and expanding the horizon only after convergence (Figure 25), **prefix training closes >80% of the gap using just 10%–15% of the full-horizon GPU-hours, and staged expansion matches or beats single-domain experts at ~40% total budget** — whereas full-horizon training spends **>2.5×** the compute and still trails on DeepSWE v1.1 and ProgramBench.
+By distilling **short prefixes first** and expanding the horizon only after convergence (Figure 25), **prefix training closes >80% of the gap using just 10%–15% of the full-horizon GPU-hours, and staged expansion approaches or slightly exceeds single-domain experts at ~40% total budget** — whereas full-horizon training spends **>2.5×** the compute and still trails on DeepSWE v1.1 and ProgramBench (AutomationBench reaches the expert line later).
 
 <div align="center">
   <img src="./images/16-m4-17-staged-horizon-mopd.png" alt="Staged Horizon Expansion vs full-horizon MOPD GPU-hours efficiency" width="800">
-  <p><em>Figure 25. Compute efficiency of Staged Horizon Expansion vs. full-horizon MOPD on three benchmarks: staged expansion reaches or exceeds experts in ~40% of the budget, while full-horizon training lags even after 2.5×+ compute. Source: MiniMax-M4 Technical Report, Figure 19.</em></p>
+  <p><em>Figure 25. Staged vs. full-horizon MOPD learning curves. The control uses full trajectories from step zero; full-horizon training remains below the expert line on DeepSWE v1.1 and ProgramBench, while reaching it on AutomationBench. Source: MiniMax-M4 Technical Report, Figure 19.</em></p>
 </div>
 
 ### 5.4 Forge and AFlow: Post-Training Infrastructure at 2.74T
@@ -774,9 +758,11 @@ Running million-token multi-turn rollouts, 40+ expert scorers, and dozens of bla
 
 Five core engineering mechanisms stand out:
 
-#### 1) Predictive Rollout Scheduling and 5–10s In-Place P/D Hot-Switching
+**1) Predictive Rollout Scheduling and 5–10s In-Place P/D Hot-Switching**
 
-Unlike open-world serving, **RL rollout is a closed-loop, observable system**: concurrency limits, active turns, running tools (`pytest`, `grep`), and context lengths are all known. AFlow maintains a **Global Session Table** and a **Unified Trajectory Predictor** reporting every **5 seconds** when tools will return and how many tokens/turns remain. Forge's RL Scheduler pre-triggers **5–10 s in-place P/D hot-switches** (re-mapping physical memory inside pre-captured virtual address spaces while preserving in-flight prefixes) and routes the longest Top-$K$ stragglers early to low-latency **Fast MegaEngine** nodes (Figure 27).
+Unlike open-world serving, **RL rollout is a closed-loop, observable system**: concurrency limits, active turns, running tools (`pytest`, `grep`), and context lengths are all known. AFlow maintains a **Global Session Table** and **Unified Trajectory Predictor**, reporting tool-return times, output lengths, remaining turns, and remaining generation lengths every **5 seconds**. Forge adjusts P/D ratios from HBM capacity and switch costs: short spikes are absorbed by queues, switches fire only when expected gains pass a threshold, and Top-$K$ stragglers route early to low-latency **Fast MegaEngine** nodes (Figure 27).
+
+Both roles pre-capture execution graphs, runtime state, and metadata in reserved virtual address spaces, making **in-place P/D hot-switches take 5–10 s** with minimal overhead beyond weight communication/resharding; in-flight requests resume from existing prefixes.
 
 Measured gains: **+51% and +13% effective rollout throughput** over fixed P/D splits and reactive switching respectively, and **−37% P90 / −68% P99 off-policy staleness** via semi-async straggler draining.
 
@@ -785,7 +771,7 @@ Measured gains: **+51% and +13% effective rollout throughput** over fixed P/D sp
   <p><em>Figure 27. Predictive rollout scheduling between AFlow and Forge RL Scheduler: forecasting tool-return waves and remaining generation length drives proactive P/D hot-switching and early Top-K straggler routing. Source: MiniMax-M4 Technical Report, Figure 22.</em></p>
 </div>
 
-#### 2) Checkpoint Service and 1%–10% Delta-Based Expert Hot-Switching
+**2) Checkpoint Service and 1%–10% Delta-Based Expert Hot-Switching**
 
 Loading 40+ 2.74T experts from a shared filesystem incurs >100 s stalls. **Checkpoint Service** stages weights in a distributed **DRAM**/SSD pool and pulls shards over RDMA in **<10 seconds**.
 
@@ -796,7 +782,7 @@ Further, **Delta-Based Expert Hot-Switching** stores only compressed weight delt
   <p><em>Figure 28. MOPD delta-based expert hot-switching: (a) max-queue scheduling in normal mode; (b) preemptive switching under Windowed FIFO head-of-line blocking. Source: MiniMax-M4 Technical Report, Figure 24.</em></p>
 </div>
 
-#### 3) Four Bidirectional Rollout–Training Co-Optimizations
+**3) Four Bidirectional Rollout–Training Co-Optimizations**
 
 1. **Tree-MSA (prefix-sharing trees + primary-path-first packing)**: Merges multi-turn calls from the same trajectory along MSA2 block boundaries into a prefix tree, enforcing tree masks in both Main and Index branches to remain **mathematically identical** to independent samples while eliminating prefix recomputation. **Primary-path-first packing** (Figure 29b) keeps the longest spine intact in row 1 to minimize deep prefix duplication across rows.
 
@@ -821,7 +807,7 @@ Further, **Delta-Based Expert Hot-Switching** stores only compressed weight delt
 
 4. **Shared Vision Encoder (EPD disaggregation)**: Under **EPD (Encode–Prefill–Decode)** disaggregation with a frozen ViT and bit-exact preprocessing, visual embeddings computed once during rollout are cached globally and reused by Prefill and Trainer, lifting multimodal RL end-to-end throughput by **+4.6%**.
 
-#### 4) Tiered Online Fault Tolerance and Non-Intrusive AFlow Execution
+**4) Tiered Online Fault Tolerance and Non-Intrusive AFlow Execution**
 
 - **~7-second in-place restart**: Async per-step snapshots cap lost progress at 1 step; a local daemon retains HBM weight handles by reference so a crashed inference process reclaims them in **~7 seconds** without losing sandboxes or prefixes. Confirmed hardware failures hot-swap from a Standby Pool.
 - **Zero-modification external harness integration**: A unified OpenAI/Anthropic-compatible **API** gateway intercepts calls from Claude Code, Codex, and OpenCode, recording tokens, behavior logprobs, and classifying main vs. compression/auxiliary calls for selective gradient masking.
@@ -905,7 +891,7 @@ Even without a 2.74T model or thousands of accelerators, four ideas transfer dir
 
 - **Avoid theoretically invertible but numerically fragile low-precision ops**: Dropping VO-RoPE inverse rotation in favor of rotary-free 192-dim Values eliminated BF16/FP8 outlier rounding errors cleanly.
 - **Derive model hyperparameters from hardware granularity**: $B_k=16$ aligns to 4 KiB SSD pages, $G=128$ lifts Roofline arithmetic intensity, and $d_h=256$ amortizes SFU exponentials.
-- **Try split-track RL + staged-horizon distillation**: Even with 3–5 domains, separate RL tracks avoid interference, while joint length+turn quantile penalties and prefix-first distillation save substantial compute.
+- **Try split-track RL + staged-horizon distillation**: Multi-domain setups can train separate RL tracks and consolidate via MOPD, distilling prefixes before extending horizons. On three benchmarks, M4 matched or approached single-domain experts using ~**40%** of full-horizon distillation GPU-hours (distillation stage only, excluding split RL and penalty costs). Compare task scores, total GPU-hours, and turn counts when transferring to smaller scales.
 - **Share state across pipeline stages**: Whether optimizing upstream kernel energy for downstream clock headroom, predictive P/D switching from RL session tables, or rollout-driven bidirectional EPLB, cross-stage state sharing often beats isolated micro-tuning.
 
 ### References and Further Reading
