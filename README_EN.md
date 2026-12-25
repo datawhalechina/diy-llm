@@ -93,7 +93,7 @@ This course does not stop at "understanding the concepts": for each stage, you e
 | [Chapter 13: The Basic LLM Training Pipeline](docs/en/chapter13/chapter13_Training_Pipeline.md) | Pre-training, SFT, DPO, RLHF with PPO, and the alignment tax | [Assignment 5](coursework/assignment5-alignment/) | ✅ |
 | [Chapter 14: Reinforcement Learning with Verifiable Rewards](docs/en/chapter14/chapter14_RLVR.md) | GRPO, rule-based verifiers, outcome/process rewards, RLVR, and R1-style training | [Assignment 5](coursework/assignment5-alignment/) | ✅ |
 | [Chapter 15: Multimodal Models](docs/en/chapter15/chapter15_Multimodal_Models.md) | From CLIP to omni models: CLIP/SigLIP, LLaVA, Qwen-VL, and Chameleon | - | ✅ |
-| [Chapter 16: Extended Topics](docs/en/chapter16/) | 1. What Is LLM Reasoning? (Youzhen Li)<br>2. The Future of LLMs—LeCun (Youzhen Li, Jiang Yinhe, Shengkang Li, and Hu Xu) | - | 🔄 |
+| [Chapter 16: Extended Topics](docs/en/chapter16/) | 1. What Is LLM Reasoning? (Youzhen Li)<br>2. The Future of LLMs—LeCun (Youzhen Li, Jiang Yinhe, Shengkang Li, and Hu Xu)<br>3. MiniMax-M4 Technical Deep Dive | - | 🔄 |
 
 > Status: ✅ Complete · 🔄 Updating · 📝 Needs improvement · 🚧 In preparation · ⏸️ Paused
 
