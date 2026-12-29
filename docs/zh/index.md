@@ -89,7 +89,7 @@
 | [第13章 大模型的基本训练流程](chapter13/chapter13_第十三章大模型的基本训练流程.md) | 预训练、SFT、RL 流程 | [作业5](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment5-alignment/) | ✅ |
 | [第14章 可验证奖励的强化学习](chapter14/chapter14_可验证奖励的强化学习.md) | RLVR 思想与实践 | [作业5](https://github.com/datawhalechina/diy-llm/tree/main/coursework/assignment5-alignment/) | ✅ |
 | [第15章 多模态模型](chapter15/chapter15_多模态模型.md) | 从 CLIP 到 Omni Model：CLIP/SigLIP、LLaVA、Qwen-VL、Chameleon | - | ✅ |
-| [第16章 扩展内容](chapter16/) | 1. 什么是LLM推理？（黎又榛）<br>2. LLM 的未来 - LeCun（黎又榛、jiangyinhe、李盛康、徐虎）| - | 🔄 |
+| [第16章 扩展内容](chapter16/) | 1. 什么是LLM推理？（黎又榛）<br>2. LLM 的未来 - LeCun（黎又榛、jiangyinhe、李盛康、徐虎）<br>3. MiniMax-M4 技术解读 | - | 🔄 |
 
 > 状态图例说明：✅ 已完成  🔄 更新中	📝 待完善	🚧 筹备中	 ⏸️ 暂缓	
 
