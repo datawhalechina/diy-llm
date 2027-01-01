@@ -1,51 +1,40 @@
 # 第 14 章 可验证奖励的强化学习
 
-在之前的课程中，我们讨论了 RLHF（Reinforcement Learning from Human Feedback，基于人类反馈的强化学习）。虽然 RLHF 是使模型遵循指令的关键，但它面临着巨大的扩展性挑战：人类反馈昂贵、缓慢且容易被“过度优化”（Goodhart's Law）。
+上一章讨论的 RLHF（Reinforcement Learning from Human Feedback）虽是指令对齐的关键，却受限于人工标注昂贵、噪声高与过优化（Goodhart's Law）。
 
-本章我们将目光转向 **o1** 和 **DeepSeek R1** 等推理模型背后的核心技术——**RLVR (Reinforcement Learning from Verifiable Rewards，基于可验证奖励的强化学习)**。
+本章转向 **OpenAI o1** 与 **DeepSeek-R1** 等推理模型背后的核心范式——**RLVR（Reinforcement Learning from Verifiable Rewards，基于可验证奖励的强化学习）**。
 
 ## 1 本章学习目标
 
-学习完本章，应该能明白这些问题：
+- **动机转向**：理解 RLHF 的扩展瓶颈，以及 RLVR 如何用可自动验真的奖励替代人工偏好。
+- **算法与实现**：掌握 PPO → GRPO → Dr. GRPO（及 Kimi k1.5 OMD）的推导、去偏机制与核心代码。
+- **工业界落地**：解构 DeepSeek-R1、小样本 SFT/RL 对比、Kimi k1.5 与 Qwen3 的训练流水线与推理控制策略。
 
-- **算法演进**：理解从 PPO 到 GRPO 的演变逻辑，以及为什么 GRPO 更适合大模型推理训练。
-- **工程实现**：深入 PPO 和 GRPO 的代码实现细节，掌握 Advantage 计算与 Loss 设计。
-- **前沿案例**：解构 DeepSeek R1、Kimi k1.5 和 Qwen 3 的训练流水线，理解“冷启动数据”、“思维链（CoT）”与“长度控制”的关键作用。
-
-本章讲解过程中的[专业名词解释](#缩写速查表)。
+文中专业术语可随时查阅文末[缩写速查表](#缩写速查表)。
 
 ## 2 为什么需要 RLVR？
 
-在 AlphaGo 或 AlphaFold 等领域，强化学习取得了巨大成功，因为它们拥有**完美的模拟器**和**明确的奖励函数**（赢/输，蛋白质折叠能级）。
-
-在语言模型中，如果我们能找到类似的领域——**答案客观、可验证**（如数学题、代码生成），我们就能利用大规模的计算资源来替代昂贵的人类标注，通过强化学习让模型自我进化。这就是 RLVR 的核心愿景。
+首先从**动机转向**切入，厘清传统 RLHF 为何难以扩展到复杂推理，以及为何“可自动验真”能让算力直接驱动模型自我进化。
 
 ### 2.1 RLHF 的困境
 
-传统的 RLHF 依赖人类对模型输出的成对偏好判断（如 “A 比 B 好”）。然而，这种方法存在三大根本性问题：
+传统 RLHF 依赖人类对输出做“A 比 B 好”的成对偏好标注，存在三项根本瓶颈：
 
-- 奖励噪声高：人类判断主观、不一致，且易被表面修辞迷惑；
-- 难以规模化：高质量偏好数据标注成本极高，无法支撑万亿 token 级训练；
-- 过优化（Over-optimization）：模型学会“讨好”奖励模型，生成看似合理但内容空洞、冗长甚至幻觉的输出。
+- **奖励噪声高**：人类偏好主观不一致，易被表面修辞迷惑。
+- **难以规模化**：高质量标注昂贵缓慢，难撑起大规模探索训练。
+- **过优化（Over-optimization）**：策略学会“讨好”奖励模型，输出冗长、空洞甚至幻觉。
 
-> RLHF 优化的是代理目标（人类偏好），而非真实目标（任务正确性）。
+> **核心结论**：RLHF 优化的是代理目标（人类偏好），而非真实目标（任务正确性）。
 
 ### 2.2 成功案例的启示
 
-回顾 AlphaGo、AlphaFold 等 RL 成功案例，其共同点是：**奖励函数是明确、可验证、可自动计算的**。例如：
-- 围棋：最终是否获胜（0/1）；
-- 蛋白质折叠：预测蛋白质结构与真实结构的 RMSD（Root Mean Square Deviation，均方根偏差） 距离。
+AlphaGo/AlphaZero（棋局胜负 0/1）与 AlphaTensor/AlphaDev（矩阵分解或排序指令序列的正确性与步数）之所以能靠强化学习持续突破，在于拥有**完美的模拟器与可自动计算的真实奖励函数**，无需人类中介。
 
-这类任务中，RL 算法可直接优化**真实目标**，无需人类中介。这启发我们：**能否将 RL 引入语言模型的“可验证任务”中？**
+这意味着只要任务具备客观验真机制，就能以“大规模算力探索 + 自动判分”替代昂贵人工标注，在语言模型的推理领域复现自我进化闭环。
 
 ### 2.3 RLVR 的定位
 
-RLVR 聚焦于一类特殊任务：**输出可被程序自动判分**。典型场景包括：
-- **数学推理**：答案是否与标准解一致（如 GSM8K、MATH）；
-- **代码生成**：生成的程序是否通过所有测试用例；
-- **形式化证明**：证明步骤是否逻辑自洽。
-
-在这些场景中，奖励函数 $R(z)$ 可定义为：
+RLVR 聚焦于**输出可由程序自动判分**的窄域任务——如数学推理（符号等价或标准答案校验，如 GSM8K、MATH）、代码生成（通过全部单元测试）与形式化证明（逻辑验证器检查）。其最基础的二值结果奖励为：
 
 $$
 R(z) =
@@ -55,210 +44,125 @@ R(z) =
 \end{cases}
 $$
 
-或更精细的**过程奖励**（如每步推理得分）。这种**高信噪比、可规模化**的奖励，正是 RL 大展身手的舞台。
+也可进一步细化为步骤级过程奖励。
 
-> **RLVR 的本质**：在那些“对错可被自动判定”的窄域任务中，绕过人类偏好，直接用形式化验证机制提供强化学习的奖励信号，从而实现更可靠、可扩展、可验证的智能体训练
+> **核心结论（RLVR 的本质）**：在对错可自动判定的任务中绕过人类偏好，直接用形式化验证机制提供高信噪比、可扩展的奖励信号。
 
-下面是对 RLHF 和 RLVR 的简单对比：
+**传统 RLHF vs RLVR（可验证奖励强化学习）对比**
 
-| 维度 | RLHF | RLVR |
-|------|------|------|
-| 奖励来源 | 人类偏好（如 ranking） | 自动验证（如测试、证明、规则） |
-| 任务领域 | 通用、开放域（如聊天） | 窄域、结构化（如编程、数学） |
-| 奖励质量 | 主观、有噪声、成本高 | 客观、精确、可扩展 |
-| 对齐目标 | “让人觉得好” | “在形式意义上正确” |
+| 对比维度 | 传统 RLHF | RLVR（可验证奖励） |
+| --- | --- | --- |
+| **奖励来源** | 人类偏好标注 + 神经奖励模型（RM） | 程序化自动验证（单测、符号求解、规则校验） |
+| **过拟合风险** | 高（易出现奖励黑客、冗长讨好与幻觉） | 极低（规则客观，仅需防范盲猜等边缘作弊） |
+| **适用任务** | 通用开放域任务（对话、写作、安全对齐） | 答案客观可验真的任务（数学、编程、证明） |
+| **成本与扩展性** | 标注昂贵缓慢，难以随算力扩展 | 自动计算、边际成本低，可大规模扩展 |
+| **优化目标** | 代理目标（“让人觉得好”） | 真实目标（“在形式意义上正确”） |
 
 ## 3 算法演进：从 PPO 到 GRPO
 
-要理解现在的 DeepSeek-R1 等推理模型背后的 GRPO 算法，我们必须先回顾它的前身 PPO，并明白为什么要抛弃它。
+有了高信噪比的可验证奖励，接下来进入**算法轻量化与去偏**：从经典 PPO 出发，定位它在大模型上的显存与工程瓶颈，再沿 GRPO 到 Dr. GRPO 剖析如何去掉价值网络并修正梯度偏差。
 
 ### 3.1 PPO
 
-**强化学习中策略优化方法的发展脉络**
+**策略优化演进脉络：Policy Gradient → TRPO → PPO**
 
-从原始的策略梯度（Policy Gradient） → 到更稳定的TRPO（Trust Region Policy Optimization） → 再到更实用的PPO（Proximal Policy Optimization）
-
-在强化学习中，我们有一个**策略**（policy）$\pi_\theta(a|s)$，它用参数 $\theta$ 控制智能体如何根据状态 $s$ 选择动作 $a$。
-目标是：**最大化期望回报**（expected return）：
+给定参数化策略 $\pi_\theta(a \mid s)$，强化学习的目标是最大化期望回报：
 
 $$
-J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta} \left[ R(\tau) \right]
+J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta}\!\left[R(\tau)\right]
 $$
 
-其中 $\tau = (s_1, a_1, s_2, a_2, ..., s_T)$ 是一条轨迹（trajectory）， $R(\tau)$ 是总奖励。
+其中轨迹 $\tau = (s_1, a_1, \dots, s_T, a_T, s_{T+1})$，折扣总回报 $R(\tau) = \sum_{t=1}^T \gamma^{t-1} r_t$。
 
-我们需要计算 $\nabla_\theta J(\theta)$ 来用梯度上升更新 $\theta$。
-
-尝试 1: 策略梯度（Policy Gradient）
-
-利用**似然比技巧**（likelihood ratio trick），可以推出：
+- **Policy Gradient（REINFORCE）**：利用似然比技巧，先写出轨迹层面的策略梯度：
 
 $$
-\nabla_\theta J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta} \left[ R(\tau) \nabla_\theta \log \pi_\theta(\tau) \right]
+\nabla_\theta J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta}\!\left[R(\tau) \nabla_\theta \log \pi_\theta(\tau)\right]
 $$
 
-而 $\pi_\theta(\tau) = p(s_1) \prod_{t=1}^T \pi_\theta(a_t|s_t) p(s_{t+1}|s_t, a_t)$ ，所以 $\nabla_\theta \log \pi_\theta(\tau) = \sum_{t=1}^T \nabla_\theta \log \pi_\theta(a_t|s_t)$
+轨迹概率分解为 $\pi_\theta(\tau) = p(s_1) \prod_{t=1}^T \pi_\theta(a_t \mid s_t) p(s_{t+1} \mid s_t, a_t)$。
 
-于是得到**REINFORCE**算法（最基础的策略梯度）：
-
-$$
-\nabla_\theta J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta} \left[ \left( \sum_{t=1}^T R_t \right) \sum_{t=1}^T \nabla_\theta \log \pi_\theta(a_t|s_t) \right]
-$$
-
-其中 $R_t = \sum_{k=t}^T \gamma^{k-t} r_k$ 是从时间 $t$ 开始的折扣回报。
-
-策略梯度存在哪些问题：
-- **高方差（high variance）**：因为整个轨迹的总奖励 $R(\tau)$ 被用作每个动作的“信号”，但很多动作其实和最终结果无关。
-- **更新不稳定**：一次更新可能太大，导致策略崩溃（“catastrophic collapse”）。
-
-> 所以策略梯度**理论上正确，但实践中难用**。
-
-尝试 2: TRPO（Trust Region Policy Optimization）
-
-核心思想：不要直接用原始梯度更新，而是**每次只允许策略变动一点点**，确保新策略 $\pi_{\theta_{\text{new}}}$ 和旧策略 $\pi_{\theta_{\text{old}}}$ 足够接近。
-
-具体做法：解一个**带约束的优化问题**：
+环境转移与 $\theta$ 无关，取对数求导后仅剩策略项 $\sum_{t=1}^T \nabla_\theta \log \pi_\theta(a_t \mid s_t)$；再由因果性（第 $t$ 步动作不影响此前奖励）化简得：
 
 $$
-\max_\theta \quad \mathbb{E}_{s,a \sim \pi_{\theta_{\text{old}}}} \left[ \frac{\pi_\theta(a|s)}{\pi_{\theta_{\text{old}}}(a|s)} A^{\pi_{\text{old}}}(s,a) \right] \\
-\text{subject to} \quad \mathbb{E}_s \left[ D_{\text{KL}} \left( \pi_{\theta_{\text{old}}}(\cdot|s) \,\|\, \pi_\theta(\cdot|s) \right) \right] \leq \delta
+\begin{aligned}
+\nabla_\theta J(\theta)
+&= \mathbb{E}_{\tau \sim \pi_\theta}\!\left[R(\tau)\sum_{t=1}^T \nabla_\theta \log \pi_\theta(a_t \mid s_t)\right] \\
+&= \mathbb{E}_{\tau \sim \pi_\theta}\!\left[\sum_{t=1}^T \gamma^{t-1} G_t \nabla_\theta \log \pi_\theta(a_t \mid s_t)\right]
+\end{aligned}
 $$
 
-- 这个目标是**近似**策略改进（使用重要性采样 + 优势函数 $A$）
-- 约束项限制 KL 散度不超过一个小常数 $\delta$
+其中 $G_t = \sum_{k=t}^T \gamma^{k-t} r_k$ 为未来折扣回报（reward-to-go）。整条轨迹共享最终信号导致**方差极高**，且缺少步长限制，单次更新过大易引发策略崩塌。
 
-TRPO 特点：
--  稳定，理论保证单调改进
--  实现极其复杂：需要用共轭梯度（conjugate gradient）或二阶优化，难以扩展到大模型（如 LLM）
-
-> 所以 TRPO 是“理想但笨重”的方法。
-
-尝试 3: PPO（Proximal Policy Optimization）
-
-动机：能不能**用一个简单的方法，近似 TRPO 的“小步更新”思想**，而不用解复杂的约束优化？
-
-PPO 的核心创新：**裁剪概率比（Clipped Probability Ratio）**
-
-定义**概率比**（likelihood ratio）：
+- **TRPO**：引入显式 KL 散度硬约束，限制每次更新的新旧策略偏差，从而在理论上保证单调改进：
 
 $$
-r_t(\theta) = \frac{\pi_\theta(a_t|s_t)}{\pi_{\theta_{\text{old}}}(a_t|s_t)}
+\max_\theta \quad \mathbb{E}_{s,a \sim \pi_{\theta_{\text{old}}}}\!\left[\frac{\pi_\theta(a \mid s)}{\pi_{\theta_{\text{old}}}(a \mid s)} A^{\pi_{\theta_{\text{old}}}}(s,a)\right]
+\quad \text{s.t.} \quad
+\mathbb{E}_s\!\left[D_{\text{KL}}\!\left(\pi_{\theta_{\text{old}}}(\cdot \mid s) \,\|\, \pi_\theta(\cdot \mid s)\right)\right] \le \delta
 $$
 
-在 TRPO 中，我们希望 $r_t(\theta) \approx 1$（即新旧策略输出概率接近）。
+但其求解依赖共轭梯度与二阶近似，计算和显存开销过大，难以扩展至大语言模型。
 
-PPO 的想法是：**如果 $r_t(\theta)$ 太大或太小，就把它“裁剪”掉**！
-
-于是提出**裁剪目标函数**（Clipped Surrogate Objective）：
+- **PPO**：定义新旧策略概率比 $r_t(\theta) = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)}$，用裁剪代理目标近似 TRPO 的小步更新（工程中梯度下降最小化其相反数 $-\mathcal{L}^{\text{CLIP}}(\theta)$）：
 
 $$
-L^{\text{CLIP}}(\theta) = \mathbb{E}_t \left[ \min\left( r_t(\theta) A_t, \ \text{clip}(r_t(\theta), 1-\epsilon, 1+\epsilon) \cdot A_t \right) \right]
+\mathcal{L}^{\text{CLIP}}(\theta) = \mathbb{E}_t\!\left[\min\!\Big(r_t(\theta)\hat{A}_t,\ \text{clip}\big(r_t(\theta), 1-\epsilon, 1+\epsilon\big)\hat{A}_t\Big)\right]
 $$
 
-直观解释：
-- 如果 $A_t > 0$（这个动作好）：
-  - 我们希望增大 $\pi_\theta(a_t|s_t)$，即让 $r_t > 1$
-  - 但如果 $r_t > 1+\epsilon$，说明更新太大 → 裁剪掉，只取 $1+\epsilon$
-- 如果 $A_t < 0$（这个动作差）：
-  - 我们希望减小 $\pi_\theta(a_t|s_t)$，即让 $r_t < 1$
-  - 但如果 $r_t < 1-\epsilon$，说明惩罚太猛 → 裁剪为 $1-\epsilon$
+裁剪配合外层 $\min$ 起到“只拦激进更新、不拦纠偏更新”的作用（$\epsilon$ 常取 $0.1\sim 0.2$）：
 
-> 这样，PPO **自动限制了策略更新的步长**，无需显式 KL 约束！
+- 当 $\hat{A}_t > 0$（好动作）时，若 $r_t > 1+\epsilon$ 则被截断，防止单步过度推高概率；但若 $r_t < 1-\epsilon$，未裁剪项更小，梯度仍会将其拉回。
+- 当 $\hat{A}_t < 0$（坏动作）时，若 $r_t < 1-\epsilon$ 则被截断，防止惩罚过猛；反之则保留梯度继续抑制。
 
-三者关系总结
+**三者演进对比**
 
-| 方法 | 核心思想 | 是否约束更新步长？ | 实现难度 | 适合 LLM 吗？ |
-|------|--------|------------------|--------|-------------|
-| **Policy Gradient** | 直接梯度上升 |  否 | 简单 | （方差大） |
-| **TRPO** | 用 KL 散度约束更新 |  是（硬约束） | 极难 | （内存/计算高） |
-| **PPO** | 用裁剪近似小步更新 |  是（软约束） | 中等 | （主流选择） |
+| 方法 | 核心思想 | 更新步长约束 | 实现难度 | LLM 适用性 |
+| --- | --- | --- | --- | --- |
+| **Policy Gradient** | 直接梯度上升 | 否 | 简单 | 差（高方差、易崩塌） |
+| **TRPO** | KL 散度硬约束 | 是（硬约束） | 极高 | 差（二阶计算开销大） |
+| **PPO** | 概率比裁剪近似 | 是（软约束） | 中等 | 好（RLHF 主流基线） |
 
-**PPO 的痛点**
-
-下图展示了强化学习从人类反馈（RLHF）中，使用近端策略优化（PPO）算法训练语言模型的整体流程。
+**PPO 在 LLM 中的完整训练闭环**
 
 <div align="center">
   <img src="./images/14-0-ppo-flowchart.png" alt="ppo算法流程图" width="800">
   <p><em>图 1. ppo算法流程图</em></p>
 </div>
 
-流程以一个用户查询 x 开始，旧策略模型（**Policy LM**），根据输入 x 生成响应序列 $y_1, y_2, ..., y_{t-1}$。将(x,y)分解成 **状态-动作对$(s_t, a_t)$** 。在语言模型中：
-- 状态 $s_t$ = 当前上下文（如已生成的部分 token）
-- 动作 $a_t$ = 下一个要生成的 token
+图 1 展示的在线训练闭环包含三个核心环节：
 
-将`用户问题+模型生成的回答 (x, y)` 输入给**奖励模型（Reward Model）**，输出一个标量奖励值r(x, y)，表示该回答的质量（越高越好）。
+- **① 采样与打分**：旧策略 $\pi_{\theta_{\text{old}}}^{\text{RL}}$ 按查询 $x$ 自回归生成回复 $y$（状态 $s_t=(x, y_{<t})$，动作 $a_t=y_t$）；奖励模型打分 $r(x,y)$，冻结的 **SFT 参考模型 $\pi^{\text{SFT}}$** 计算逐 token KL 惩罚并与之叠加形成每步奖励 $r(s_t, a_t)$；价值模型 $V_\phi(s_t)$ 估计当前状态未来回报。
+- **② 优势估计与缓存**：由时序差分误差 $\delta_t = r(s_t, a_t) + \gamma V(s_{t+1}) - V(s_t)$ 计算广义优势估计（GAE）$\hat{A}(s_t, a_t) = \sum_{l}(\gamma\lambda)^l \delta_{t+l}$ 与回报目标 $\hat{R}_t = \hat{A}(s_t, a_t) + V(s_t)$，连同旧概率存入 Experience Buffer。
+- **③ 联合更新**：从 Buffer 采样 mini-batch，同时最小化三项损失——策略裁剪损失 $-\mathcal{L}^{\text{CLIP}}(\theta)$（决定优化方向）、预训练数据 $x'$ 上的 LM Loss（防止语言能力遗忘）和价值回归 MSE Loss（校准 $V_\phi$），更新后替换 $\pi_{\theta_{\text{old}}}^{\text{RL}}$ 进入下一轮采样。
 
-**价值模型（Value Model）** 的输入是当前状态 $s_t$，输出 $V(s_t)$ 是估计从该状态开始未来能获得的总回报（Return） 。
+**理论简洁与工程陷阱**
 
-**广义优势估计（GAE, Generalized Advantage Estimation）** 模块计算得到的优势 $A(s_t, a_t)$，以及估计返回 $R̂_t$。
+OpenAI 的 [PPO 文档](https://spinningup.openai.com/en/latest/algorithms/ppo.html) 伪代码看似简明（图 2），但工程落地布满调参陷阱。
 
-**Return**： $R̂_t = Â(s_t, a_t) + V(s_t)$
+经典博客 [37 个 PPO 实现细节](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/)（图 3）系统展示了各类细微变体对基准得分的显著影响。
 
-**优势函数（Advantage Function）**：$Â(s_t, a_t) = Σ(γλ)^{l} δ_{t+l}$，对未来多个时间步的 TD error 加权求和，λ 是 GAE 参数（控制偏差-方差权衡）。
-
-**时序差分误差（TD Error，Temporal Difference Error）**：$δ_t = r(s_t, a_t) + γV(s_{t+1}) - V(s_t)$，衡量的是“实际回报”与“当前价值估计”之间的差距。
-
-- $r_t$：在状态 $s_t$ 下执行动作 $a_t$ 后获得的**即时奖励**
-- $\gamma \in [0,1]$：折扣因子（discount factor），通常取 0.95~1.0
-- $V(s_t)$：价值网络对状态 $s_t$ 的估值
-
-**经验回放缓冲区（Experience Buffer）** 用来存储每次 rollout 的数据，包括状态-动作对（$s_t, a_t$）、优势函数估计值（$Â(s_t, a_t)$）、估计回报（$R̂_t$）和旧策略下该动作的概率（$π_θ^old(a_t|s_t)$）。
-
-**策略更新模块** Policy LM $π_θ^RL(a_t|s_t)$ 是当前正在优化的策略模型。它接收状态 $s_t$，输出动作 $a_t$ 的概率分布。
-
-**PPO-clip Loss** 是 PPO 的核心损失函数，目标是在保证策略更新稳定的前提下，最大化期望回报（即 Reward Model 给出的分数）。
-
-$$
-\mathcal{L}^{\text{CLIP}}(\theta) = \mathbb{E}_t \left[ \min\left(
-r_t(\theta) \cdot \hat{A}_t,\
-\text{clip}\big(r_t(\theta), 1-\epsilon, 1+\epsilon\big) \cdot \hat{A}_t
-\right) \right]
-$$
-
-其中：
-- $r_t(\theta) = \frac{\pi_\theta(a_t | s_t)}{\pi_{\theta_{\text{old}}}(a_t | s_t)}$：**新旧策略概率比**
-- $\hat{A}_t$：GAE 计算出的**优势函数**（来自 TD Error）
-- $\epsilon$：超参数（通常 0.1~0.2），控制更新步长
-- `clip`：将比率裁剪到 $[1-\epsilon, 1+\epsilon]$ 区间
-
-**LM Loss** 是标准的 自回归语言建模交叉熵损失，目标是防止策略在优化奖励时“忘记”如何说人话（灾难性遗忘）。
-
-**MSE Loss** 是价值函数的学习目标，让价值网络 $V_\phi(s_t)$ **准确预测**从状态 $s_t$ 开始的**期望总回报**。
-
-> PPO-clip Loss 决定“往哪里走”（偏好方向），LM Loss 确保“不走偏”（语言合理），MSE Loss 提供“地图”（价值估计）——三者合力让 LLM 在人类偏好空间中稳健航行。
-
-一个完整的训练流程应该是：
-- **采样阶段**：用 $π_θ^{old}$ 根据用户输入 x 生成回答 y ---> 用 Reward Model 给 $(x,y)$ 打分 $r(x,y)$ ---> 用 Value Model 和 GAE 计算每个 token 的优势函数 $Â(s_t, a_t)$ 和回报 $R̂_t$ ---> 存入 Experience Buffer。
-- **更新阶段**：从 Buffer 中采样 mini-batch 数据 ---> 计算 PPO-clip Loss、LM Loss、MSE Loss ---> 反向传播更新 Policy LM 和 Value Model --->  更新后的新策略成为下一轮的 $π_θ^old$
-- **迭代循环**：重复采样 → 计算奖励与优势 → 更新策略 → 新策略采样...
-
-当我们看 OPENAI 关于 [PPO](https://spinningup.openai.com/en/latest/algorithms/ppo.html) 算法的文档，他看起来很简单：
+论文 [Implementation Matters in Deep Policy Gradients](https://arxiv.org/abs/2005.12729) 同样证实：奖励归一化、价值裁剪、优势白化等工程细节往往直接决定最终表现。
 
 <div align="center">
   <img src="./images/14-1-ppo算法伪代码.png" alt="ppo算法伪代码" width="800">
   <p><em>图 2. ppo算法伪代码</em></p>
 </div>
 
-但在实践上，PPO 的理论和实现完全是两回事。PPO 理论简洁，但实际调参和实现陷阱极多（如价值函数训练、优势估计、KL 控制、奖励归一化等），有篇博客甚至列出了[37个PPO实现细节](https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/)，发现不同的 PPO 变体在 RL 的 benchmarks 表现出了不同的得分。
-
 <div align="center">
-  <img src="./images/14-2-ppo实现细节对性能的影响.png" alt="ppo实现细节对性能的影响.png" width="800">
-  <p><em>图 3. ppo实现细节对性能的影响.png</em></p>
+  <img src="./images/14-2-ppo实现细节对性能的影响.png" alt="ppo实现细节对性能的影响" width="800">
+  <p><em>图 3. PPO 实现细节对性能的影响</em></p>
 </div>
 
-而且还有一篇论文，专门探讨为什么细节对于 PPO 如此重要，请参考 [Implementation Matters in Deep Policy Gradients: A Case Study on PPO and TRPO](https://arxiv.org/abs/2005.12729)。以及如果你真的把他们搞砸了，甚至没有正确计算策略梯度，但效果反而更好。如果你去看 PPO 的实现细节，会发现情况非常复杂，所以我们确实需要通过代码看下 PPO 的具体实现：
+**核心代码拆解（参考 [alpaca_farm PPO 实现](https://github.com/tatsu-lab/alpaca_farm/blob/30717ddae735365de756ee2085191b491a71788d/src/alpaca_farm/rl/ppo_trainer.py)）**
 
-参考 [alpaca_farm 中关于 PPO 的实现](https://github.com/tatsu-lab/alpaca_farm/blob/30717ddae735365de756ee2085191b491a71788d/src/alpaca_farm/rl/ppo_trainer.py)，该实现遵循典型的 on-policy RL 循环，实现了 PPO 算法在 语言模型（LLM） 上的完整训练循环，包含：
+下面拆解典型 on-policy LLM 训练循环的四个关键函数：奖励塑形、GAE 优势估计、轨迹采样与双裁剪损失计算。
 
-- Rollout（采样）：用当前策略生成 responses
-- 奖励计算与塑形（Reward Shaping）：结合任务奖励 + KL 惩罚
-- 优势估计（GAE）
-- 损失计算（Policy + Value Loss with Clipping）：用 PPO 损失函数优化策略（Actor）和价值网络（Critic）
-- 日志记录与模型保存
+**1. 奖励塑形（`_shape_reward`）**
 
-**奖励塑形（Reward Shaping）：** 将稀疏的任务奖励（只在序列末尾）与密集的KL 惩罚（每个 token）结合起来，形成可训练的 reward signal
+将稀疏的任务奖励（仅加在回复最后一个有效 token）与密集的逐 token KL 惩罚组合为每步奖励：
 
-```
+```python
 def _shape_reward(self, rewards, responses, logprobs, ref_logprobs):
     # 计算 KL 散度：用 (logp - ref_logp) 的正值部分（即新策略比参考策略更“自信”才惩罚）
     kl = torch.clamp(logprobs - ref_logprobs, min=0.0)
@@ -278,9 +182,31 @@ def _shape_reward(self, rewards, responses, logprobs, ref_logprobs):
     return dict(shaped_rewards=shaped_rewards, non_score_rewards=non_score_rewards, kl=kl)
 ```
 
-**广义优势估计（GAE）：** 用 GAE 估计每个 token 的优势函数（Advantage），替代原始奖励，大幅降低策略梯度方差。
+> **实现注记**：此处用 `clamp(logp - ref_logp, min=0)` 截断负值，可避免单 token 出现“负惩罚（变相鼓励偏离）”，但引入了显著的正向偏差——当策略接近参考模型时，其期望退化为一阶全变差距离 $\mathrm{TV}(\pi_\theta, \pi_{\text{ref}}) = O(\sqrt{D_{\text{KL}}})$ 而非二阶 $D_{\text{KL}}$，在典型小 KL 区间可高估真实 KL 数倍乃至一个数量级；后文 GRPO 将改用既非负又无偏的 Schulman $k_3$ 估计器。
 
+**2. 广义优势估计（`_estimate_advantage`）**
+
+从序列末尾反向递推累加折扣 TD 误差得到每 token 优势，再做白化（减均值除标准差）降低方差：
+
+```python
+# 从后往前递推计算 GAE（反向遍历生成 token）
+lastgaelam = 0
+advantages_reversed = []
+for t in reversed(range(gen_length)):
+    nextvalues = values[:, t + 1] if t < gen_length - 1 else 0.0
+    delta = rewards[:, t] + self.args.gamma * nextvalues - values[:, t]  # TD error: δ_t
+    lastgaelam = delta + self.args.gamma * self.args.lam * lastgaelam    # GAE: A_t = δ_t + γλ A_{t+1}
+    advantages_reversed.append(lastgaelam)
+
+advantages = torch.stack(advantages_reversed[::-1], dim=1)
+returns = advantages + values  # Q(s,a) ≈ A(s,a) + V(s)
+advantages = torch_ops.whiten(advantages, shift_mean=True)  # 优势标准化以降低方差
 ```
+
+<details>
+<summary>展开查看完整可运行代码：_estimate_advantage（约 24 行）</summary>
+
+```python
 def _estimate_advantage(self, rewards, values):
     if self.args.whiten_rewards:
         rewards = torch_ops.whiten(rewards, shift_mean=False)  # 奖励标准化（可选）
@@ -307,7 +233,31 @@ def _estimate_advantage(self, rewards, values):
     return dict(returns=returns, advantages=advantages)
 ```
 
-**rollout（采样轨迹）：** 完成一次完整的 采样 → 评估 → 奖励计算 → 优势估计 流程，为后续 PPO 更新准备数据
+</details>
+
+**3. 轨迹采样（`rollout`）**
+
+`rollout` 串联采样、双前向对数概率计算与奖励塑形，并在汇总整批轨迹后统一执行 GAE（使优势白化的均值与方差估计更稳定；若策略与奖励模型词表不同，中间还需解码并重新 tokenize）：
+
+```python
+for batch in queries_data:
+    # 1. 从当前策略生成回复，并分别前向计算 policy 与 ref_policy 输出
+    responses = unwrapped_policy.respond(queries, masks, temperature=temperature)
+    policy_outputs = self.policy(queries, masks, responses)
+    ref_outputs = self.ref_policy(queries, masks, responses)
+
+    # 2. 用 reward model 打分，并叠加逐 token KL 惩罚完成奖励塑形
+    reward_outputs = self.post_reward(self.reward_model(**sequences), responses)
+    shaped = self._shape_reward(reward_outputs["rewards"], responses, policy_outputs["logprobs"], ref_outputs["logprobs"])
+    rollouts.append(rollouts_batch.cpu())
+
+# 3. 合并全部 batch 后统一计算 GAE，使优势归一化更稳定
+rollouts = common.merge_dict(rollouts, merge_fn=torch.cat)
+advantages = self._estimate_advantage(rollouts["shaped_rewards"].to(device), rollouts["values"].to(device))
+```
+
+<details>
+<summary>展开查看完整 PPO rollout 流程伪代码（约 46 行）</summary>
 
 ```
 @torch.inference_mode()
@@ -358,7 +308,29 @@ def rollout(self, queries_data):
     return {**rollouts, **advantages}
 ```
 
-**PPO 损失计算：** 使用裁剪机制防止策略更新过大
+</details>
+
+**4. 双裁剪损失（`compute_loss`）**
+
+对 Critic 价值预测与 Actor 策略概率比同时施加裁剪（因最小化 $-\mathcal{L}^{\text{CLIP}}$，公式中的 $\min$ 转为 `torch.maximum`）：
+
+```python
+# --- Value Loss (Critic)：裁剪价值预测防止震荡 ---
+vpred_clipped = torch.clamp(vpred, values - cliprange_value, values + cliprange_value)
+vf_loss = 0.5 * torch.maximum((vpred - returns) ** 2, (vpred_clipped - returns) ** 2).mean()
+
+# --- Policy Loss (Actor)：按概率比裁剪策略梯度 ---
+ratio = torch.exp(logprob - old_logprob)
+pg_losses = -advantages * ratio
+pg_losses2 = -advantages * torch.clamp(ratio, 1.0 - eps, 1.0 + eps)
+pg_loss = torch.maximum(pg_losses, pg_losses2).mean()
+
+# 总损失 = 策略损失 + vf_coef * 价值损失
+loss = pg_loss + self.args.vf_coef * vf_loss
+```
+
+<details>
+<summary>展开查看完整 PPO 损失计算伪代码（约 30 行）</summary>
 
 ```
 def compute_loss(self, rollouts):
@@ -393,120 +365,112 @@ def compute_loss(self, rollouts):
     return loss, stats
 ```
 
-在语言模型的 PPO 训练过程中，一个健康、合理的训练曲线是什么样？
+</details>
+
+**健康训练曲线判读**
 
 <div align="center">
   <img src="./images/14-3-ppo训练过程曲线.png" alt="ppo训练过程曲线" width="800">
   <p><em>图 4. ppo训练过程曲线</em></p>
 </div>
 
-- Increasing overall rewards：总奖励上升。`kl_sum_seq` 这个名字有点误导性，它实际上代表的是每个序列的塑形奖励（shaped rewards）的总和，这个“塑形奖励” = 任务奖励（如数学题答对得高分） + KL惩罚项（负值），衡量模型的整体表现是否在变好。
-- Incl. reward model： 任务奖励上升。这个指标衡量的是模型直接从奖励模型那里获得的任务奖励，不包括KL惩罚。它反映了模型在核心任务上的表现，比如回答问题的准确性、遵循指令的能力等。
-- Negative KL rewards： 负的KL奖励。这个指标就是 KL 惩罚项，也就是前面提到的 -β * KL。说明模型确实在探索和改进，但没有失控。这是PPO算法“近端”思想的体现——允许一定程度的偏离，但限制其幅度。
+- **`objective/kl_sum_seq`（左图）**：每条回复逐 token KL 散度之和的均值，温和上升后趋稳，说明策略受控偏离初始模型。（**图注勘误**：左上角原标题“Increasing overall rewards”有误；塑形总奖励在 AlpacaFarm 中另记为 `objective/shaped_rewards`，数值约等于中、右图之和 2–3，而非左图的 15–50。）
+- **`Incl. reward model`（中图）**：不含 KL 惩罚的原始任务奖励稳步上升，反映回答质量持续改善。
+- **`Negative KL rewards`（右图）**：即 $-\beta \cdot \text{KL}$ 惩罚项，平稳缓降表明探索未失控，体现近端约束效果。
 
-这三条曲线共同描绘了一个健康的PPO训练过程：模型在奖励模型的引导下，逐步学会生成更好的回复，同时通过KL惩罚保持一定的稳定性，避免过度偏离初始的良好行为。
+> **核心结论**：健康的 PPO 训练应在奖励稳步提升的同时，借 KL 惩罚把策略偏离控制在可控区间内。
 
-### 3.2 为什么我们需要另一个强化学习（RL）算法？
+### 3.2 为什么需要新的 RL 算法？
 
-**1. 为什么不直接用 PPO？**
-PPO 是目前最成功的在线强化学习算法之一，尤其在语言模型的对齐（Alignment）中被广泛应用。但它有两个主要缺点：
+既然 PPO 已很成熟、DPO 又无需在线采样，为何 RLVR 推理训练仍要另寻出路？
 
-- **实现复杂 (complicated implementation)**：PPO 不是一个简单的“开箱即用”的算法。它包含多个复杂的组件，如：**Rollout 采样**、**奖励塑形**、 **优势估计**、**损失计算**等。这些步骤需要精心设计和调试，对于新手或追求快速迭代的研究者来说，门槛很高。
+- **PPO 的显存与长序列痛点**：大模型 PPO 通常需同时驻留策略、参考、奖励与价值四个模型；独立**价值网络** $V_\phi$ 与策略同规模（常由 RM 或 SFT 模型初始化），维护全套权重、梯度与优化器状态令显存开销近似翻倍。更棘手的是，长思维链场景下奖励仅出现在数千 token 的末尾，价值网络极难准确估计中间推理步的价值，调参门槛极高。
+- **DPO 的形式与离线局限**：DPO 依赖**成对偏好数据**（A 优于 B），无法直接消费单条回复的 0/1 标量可验证奖励；且其本质为**离线优化**，缺乏持续在线采样与自我探索能力（若强行扩展为在线迭代，又会失去离线方法的简洁优势）。
 
-- **价值模型 (Value model) 的负担**：PPO 需要一个额外的 **价值网络（Value Model）** 来估计状态的价值（`V(s)`），从而计算优势函数（`A = Q - V`）。
-    - **内存消耗大 (memory hungry)**：价值网络与策略网络共享主干结构，但需要额外的参数和计算资源。
-    - **额外的调参 (additional tuning)**：价值网络本身也需要训练和优化，这增加了整个系统的复杂性和超参数搜索空间。你需要同时调优策略网络和价值网络，确保它们协同工作。
+因此，RLVR 亟需一种**保留 PPO 在线裁剪稳定性、同时彻底卸下价值网络包袱**的轻量级算法——这正是 GRPO 的出发点。
 
-> **总结**：PPO 虽然强大且有效，但其**工程复杂度高、资源消耗大、调参困难**，尤其是在低资源或追求高效开发的场景下，显得不够轻便。
+### 3.3 GRPO：去掉价值函数的 PPO
 
-**2. 为什么不直接用 DPO？**
-
-DPO（Direct Preference Optimization）是近年来兴起的一种替代方案，它绕过了传统的强化学习框架，直接从人类偏好数据中进行优化。但其也存在以下限制：
-
-- **数据形式不匹配 (Data not inherently pairwise)**：DPO 的核心思想是基于**成对比较（pairwise comparisons）** 数据，即给定一个提示（prompt），有两个不同的回复（response A 和 response B），并标注哪个更好。然而，在许多实际应用场景中，我们拥有的数据并非天然就是成对的。例如，在“可验证奖励”（Verifiable Rewards）领域，数据通常是单个序列加上一个客观的分数（如数学题答对得1分，答错得0分）。这种**标量奖励信号**无法直接用于 DPO。
-
-- **离线算法 (Offline)**：DPO 是一种**离线算法**。它在固定的、预先收集好的偏好数据集上进行一次性训练。这与 PPO 的**在线学习**特性不同。PPO 可以在训练过程中不断生成新的样本、获得新的反馈，并据此迭代更新策略。DPO “理论上可以通过迭代使其在线化”，但这会增加复杂性，失去了其作为简单离线方法的优势。
-
-> **总结**：DPO 在处理**人类偏好数据**时非常优雅和高效，但它**不适用于非成对的、可验证的标量奖励场景**，并且其离线特性限制了它在需要持续探索和在线学习任务中的应用。
-
-### 3.3 GRPO：去掉了价值函数的 PPO
-
-**GRPO (Group Relative Policy Optimization)** 是在 [DeepSeekMath](https://arxiv.org/pdf/2402.03300) 论文中提出并在 [Deepseek-R1](https://arxiv.org/abs/2501.12948) 中发扬光大的算法。GRPO 在 PPO 的基础上，移除了价值函数（Value Function）和优势计算（Advantage Computation）。这是对 PPO 最大的改动，也是其轻量化的根本原因。并且采用了一种全新的方式来估算“优势”——即 “组内 z-score”（z-score within group）。
+**GRPO（Group Relative Policy Optimization）** 最早提出于 [DeepSeekMath](https://arxiv.org/pdf/2402.03300)，并在 [DeepSeek-R1](https://arxiv.org/abs/2501.12948) 中大放异彩。其核心突破是**彻底移除价值模型与 GAE**，改用同一问题下多条采样回复的**组内 z-score** 直接估计相对优势（图 5）：
 
 <div align="center">
   <img src="./images/14-4-ppo与grpo的对比.png" alt="PPO与GRPO的对比" width="800">
   <p><em>图 5. PPO与GRPO的对比</em></p>
 </div>
 
-> 简单来说，GRPO = PPO - Value Model + Group Z-Score Advantage。
+> **核心公式**：GRPO = PPO − Value Model + Group Z-Score Advantage。
 
-**GRPO 的目标函数**
-
-$$
-\mathcal{J}_{GRPO}(\theta) = \mathbb{E} \left[ q \sim P(Q), \{o_i\}_{i=1}^G \sim \pi_{\theta_{old}}(O|q) \right] \frac{1}{G} \sum_{i=1}^{G} \left( \min\left( \frac{\pi_\theta(o_i|q)}{\pi_{\theta_{old}}(o_i|q)} A_i, \text{clip}\left( \frac{\pi_\theta(o_i|q)}{\pi_{\theta_{old}}(o_i|q)}, 1-\epsilon, 1+\epsilon \right) A_i \right) - \beta \mathbb{D}_{KL} \left( \pi_\theta || \pi_{ref} \right) \right)
-$$
-
-- `min(...)`部分：是 PPO 的经典裁剪目标函数，用于更新策略 $π_θ$。
-    - $\frac{\pi_\theta(o_i|q)}{\pi_{\theta_{old}}(o_i|q)}$ 是新旧策略的概率比。
-    - $A_i$ 是第 $i$ 个输出 $o_i$ 的“优势”，这是 GRPO 最大的创新点。
-    - `clip(...)` 是 PPO 的裁剪机制，防止策略更新过大。
-- $-β D_KL(...)$ 部分：这是 KL 散度惩罚项，用于防止新策略 `π_θ` 偏离参考策略 `π_ref` 太远，保证生成结果的稳定性。
-    - `β` 是控制 KL 惩罚强度的超参数。
-
-PPO 的目标函数：
+**目标函数、KL 估计器与组内优势**
 
 $$
-\min \left( \frac{\pi_\theta(a|s)}{\pi_{\theta_k}(a|s)} A^{\pi_{\theta_k}}(s,a), \text{ clip} \left( \frac{\pi_\theta(a|s)}{\pi_{\theta_k}(a|s)}, 1-\epsilon, 1+\epsilon \right) A^{\pi_{\theta_k}}(s,a) \right)
+\begin{aligned}
+\mathcal{J}_{\text{GRPO}}(\theta)
+&= \mathbb{E}_{q \sim P(Q),\, \{o_i\}_{i=1}^G \sim \pi_{\theta_{\text{old}}}(O \mid q)} \Bigg[
+\frac{1}{G} \sum_{i=1}^{G} \frac{1}{|o_i|} \sum_{t=1}^{|o_i|} \Bigg(
+\min\!\left(
+\frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})} \hat{A}_{i,t},\ 
+\text{clip}\!\left(\frac{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}{\pi_{\theta_{\text{old}}}(o_{i,t} \mid q, o_{i,<t})}, 1-\epsilon, 1+\epsilon\right) \hat{A}_{i,t}
+\right) \\
+&\qquad - \beta \mathbb{D}_{\text{KL}}\!\left(\pi_\theta \,\|\, \pi_{\text{ref}}\right)
+\Bigg) \Bigg]
+\end{aligned}
 $$
 
-GRPO 与 PPO 两者的目标函数结构非常相似，都包含概率比和裁剪。核心区别在于 `A` 的来源：
-- **PPO**: `A` 是通过价值网络 `V(s)` 和 GAE 计算出来的，这是一个复杂且资源密集的过程。
-- **GRPO**: `A` 是通过组内 z-score 计算出来的，这是一个简单、快速、无需额外模型的过程。
+其裁剪结构与 3.1 节 PPO 一致，核心创新体现在以下两项设计：
 
-**KL 散度的计算**
+1. **逐 token 无偏非负 KL 惩罚（Schulman $k_3$ 估计器）**：直接并入目标函数而非混入奖励塑形，无需对整个词表求和，仅凭采样 token 的概率比 $r = \pi_{\text{ref}} / \pi_\theta$ 即可高效计算：
 
 $$
-\mathbb{D}_{KL} \left( \pi_\theta || \pi_{ref} \right) = \frac{\pi_{ref}(o_i|q)}{\pi_\theta(o_i|q)} - \log \frac{\pi_{ref}(o_i|q)}{\pi_\theta(o_i|q)} - 1
+\mathbb{D}_{\text{KL}}\!\left(\pi_\theta \,\|\, \pi_{\text{ref}}\right)
+= \frac{\pi_{\text{ref}}(o_{i,t} \mid q, o_{i,<t})}{\pi_\theta(o_{i,t} \mid q, o_{i,<t})}
+- \log \frac{\pi_{\text{ref}}(o_{i,t} \mid q, o_{i,<t})}{\pi_\theta(o_{i,t} \mid q, o_{i,<t})} - 1
 $$
 
-这是一个近似的 KL 散度公式。它不是标准的积分形式，而是在每个采样点 $o_i$ 上进行近似。它的作用是衡量当前策略 $π_θ$ 和参考策略 $π_{ref}$ 在生成特定输出 $o_i$ 时的概率差异。
+由 $r - \log r - 1 \ge 0$ 保证逐点非负；同时在 $o_{i,t} \sim \pi_\theta$ 下取期望满足 $\mathbb{E}[r] = 1$，故期望严格等于 $D_{\text{KL}}(\pi_\theta \| \pi_{\text{ref}})$（无偏估计）。
 
-**组内 z-score 优势**
+2. **组内 z-score 相对优势**：对每个问题 $q$ 从旧策略 $\pi_{\theta_{\text{old}}}$ 采样 $G$ 条回复 $\{o_1,\dots,o_G\}$ 并打分 $r_i = R(q, o_i)$；在**结果监督（OS）**下整条回复所有 token 共享同一组内标准化优势：
 
 $$
-A_i = \frac{r_i - \text{mean}(\{r_1, r_2, \cdots, r_G\})}{\text{std}(\{r_1, r_2, \cdots, r_G\})}
+\hat{A}_{i,t} = \hat{A}_i = \frac{r_i - \text{mean}(\{r_1, r_2, \dots, r_G\})}{\text{std}(\{r_1, r_2, \dots, r_G\})}
 $$
 
-这是 GRPO 的灵魂所在！它完全抛弃了 PPO 中复杂的 GAE 计算。
+若采用**过程监督（PS）**，则对中间推理步骤分别打分并做组内标准化，再将后续步骤的标准化奖励累加作为当前 token 的 $\hat{A}_{i,t}$。
 
-**如何计算？**
+该设计免除了价值网络与 GAE，自动消除不同题目的奖励尺度差异：优于均值的回复获正优势（被放大），劣于均值的获负优势（被抑制）。若组内全对或全错，所有优势退化为 0、不产生有效梯度（对应下方代码监控的 `zero_advantages_ratio`）——这正是后文 Kimi k1.5 与 Qwen3 强调**难度过滤**的算法根源。
 
-- 对于每一个问题 $q$，从旧策略 $π_{old}$ 中**采样一组（G个）不同的回复** ${o_1, o_2, ..., o_G}$。
-- 用奖励模型或可验证规则，为这 G 个回复**分别打分**，得到一组奖励 ${r_1, r_2, ..., r_G}$。
-- 计算这组奖励的**均值（mean）和标准差（std）**。
-- 将每个回复 $o_i$ 的奖励 $r_i$ 减去均值，再除以标准差，得到它的 $A_i$。
+**极简代码解读（基于 [nano-aha-moment](https://github.com/McGill-NLP/nano-aha-moment/blob/main/nano_r1_script.py)）**
 
-**为什么叫 “z-score”？**
+> **实现说明**：① 下方 `compute_pg_loss` 对应单步严格 on-policy 特例（$\mu = 1$ 且 $\pi_\theta = \pi_{\theta_{\text{old}}}$），此时重要性采样比恒为 $1$；若同一批 rollout 执行多步内循环更新（$\mu > 1$），则需缓存 `old_logps` 并显式加入 PPO 裁剪。② 该代码按 batch 有效回复 token 总数 `total_response_len` 归一化（token 级平均），而非原始 GRPO 公式中的逐序列 $\frac{1}{|o_i|}$ 平均（该差异与下节长度偏差直接相关）。
 
-在统计学中，z-score 表示一个数据点距离平均值有多少个标准差。这里，$A_i$ 表示回复 $o_i$ 的奖励在本组中的“相对优劣程度”。如果 $A_i > 0$，说明这个回复比组内平均水平好；如果 $A_i < 0$，则说明它比平均水平差。
+**1. 策略梯度与 KL 损失（`compute_pg_loss`）**
 
-**为什么有效？**
+右移对齐 `labels_mask` 后，用 Schulman $k_3$ 公式计算逐 token KL 惩罚并与策略梯度损失合并归一化：
 
-- **简单高效**：不需要训练额外的价值网络，也不需要复杂的 GAE 计算。
-- **自归一化**：通过组内比较，自动消除了不同问题之间奖励尺度不一致的问题。例如，一个数学题可能最高得10分，另一个可能最高得5分，但它们在同一组内比较时，z-score 能公平地反映相对好坏。
-- **适用于可验证奖励**：对于一个数学题，你可以让模型生成多个答案，然后用程序自动判断每个答案是否正确（得分为1或0），再用 z-score 来区分哪个答案“更好”。
+```python
+# 1. 对齐 response mask，用 Schulman k3 近似高效计算逐 token KL 惩罚
+labels_mask = labels_mask[..., 1:].to(logps.dtype)
+ref_logratio = ref_logps - logps
+kl_penalty = (torch.exp(ref_logratio) - 1 - ref_logratio) * labels_mask
 
-> 在在线学习（边采样边更新）的场景下，GRPO 本质上就是一种使用了组内标准化奖励的策略梯度方法。
+# 2. 辅助统计量：仅对有效 response token 统计负对数概率之和（后续统一除以 total_response_len）
+with torch.no_grad():
+    entropy = -(logps * labels_mask).sum()
 
-**代码解读：一个极简的 GRPO 实现**
+# 3. 策略梯度损失（单步严格 on-policy 特例：μ=1 且 π_θ = π_{θ_old}，重要性采样比恒为 1）
+policy_loss = (-logps * advantages[..., 1:]) * labels_mask
 
-GRPO 的实现非常简单，不需要复杂的 GAE 计算。下面我们基于 [nano-aha-moment](https://github.com/McGill-NLP/nano-aha-moment/blob/main/nano_r1_script.py) 项目中对于 GRPO 算法的实现，对关键代码进行分析。如下compute_pg_loss 是一个典型的 GRPO 损失计算函数：
+# 4. 组合总损失并按 batch 有效回复 token 总数归一化
+loss = (policy_loss + KL_COEFFICIENT * kl_penalty).sum() / total_response_len
+```
+
+<details>
+<summary>展开查看完整可运行代码：compute_pg_loss（约 83 行）</summary>
 
 ```python
 def compute_pg_loss(
     policy_model: Union[DeepSpeedEngine, PreTrainedModel], # 当前要训练的语言模型
     batch: Dict[str, torch.Tensor], # 一个包含训练数据的字典
-    total_response_len: torch.Tensor, # 一个包含训练数据的字典
+    total_response_len: torch.Tensor, # 当前 batch 中有效回复 token 的总数（标量张量）
     TEMPERATURE: float, # 生成时的温度参数（影响 log-prob 计算）
     KL_COEFFICIENT: float, # 控制 KL 惩罚强度的超参数
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
@@ -557,19 +521,19 @@ def compute_pg_loss(
     logps = compute_token_log_probs(policy_model, model_inputs, TEMPERATURE)  # 让 policy_model 对 input_ids 做前向传播，得到每个 token 的 log-probability，输出形状是 [batch_size, seq_len-1]，因为模型预测的是 input_ids[1:]
 
     # 4. 对齐 mask 并计算 KL 惩罚项
-    labels_mask = labels_mask[..., 1:].to(logps.dtype)  # 将 labels_mask 也右移一位，与 logps 对齐，只保留 response token 的 mask，输出形状是 [batch_size, seq_len-1]，
+    labels_mask = labels_mask[..., 1:].to(logps.dtype)  # 将 labels_mask 也右移一位，与 logps 对齐，只保留 response token 的 mask，输出形状是 [batch_size, seq_len-1]
     
-    # 直接计算 KL 需要对整个词汇表求和（sum(p * log(p/q))），计算量极大。使用了 Bregman divergence 的一种近似，而这个近似只依赖于 logps 和 ref_logps（即 token-level 的 log-prob），非常高效。
+    # 直接计算 KL 需对整个词表求和，开销极大；此处采用 Schulman k3 无偏非负估计量（基于 -log 的 Bregman 散度），仅需采样 token 的 logps 与 ref_logps
     ref_logratio = ref_logps - logps
     kl_penalty = torch.exp(ref_logratio) - 1 - ref_logratio  # [batch_size, seq_len-1]
     kl_penalty = kl_penalty * labels_mask  # [batch_size, seq_len-1]，只对 response token 计算 KL 惩罚，忽略 prompt
 
     # 5. 计算辅助统计量（不参与梯度）
     with torch.no_grad():
-        entropy = -logps.sum() / labels_mask.sum()  # scalar
+        entropy = -(logps * labels_mask).sum()  # 仅统计有效 response token 的负对数概率之和（后续统一除以 total_response_len）
         zero_advantages = close_to_zero(advantages[..., 1:], labels_mask)  # scalar
 
-    # 6. 计算策略梯度损失
+    # 6. 计算策略梯度损失（对应单步严格 on-policy 特例：μ=1 且 π_θ = π_{θ_old}，重要性采样比恒为 1）
     policy_loss = -logps * advantages[..., 1:]  # [batch_size, seq_len-1]，advantages[..., 1:]取 advantage 从第 2 个 token 开始，与 logps 对齐
     policy_loss = policy_loss * labels_mask  # [batch_size, seq_len-1]
 
@@ -588,491 +552,439 @@ def compute_pg_loss(
 
 ```
 
-在 GRPO 中，优势（Advantage）的计算过程极其简单，其核心就是“组内 z-score 归一化”，并且为了数值稳定，添加了一个微小的常数 1e-4。下面使其实现代码：
+</details>
+
+**2. 组内优势构造（`create_training_episodes`）**
+
+对每题的 $G$ 条回复调用可验证奖励函数打分，做组内 z-score（分母加 `1e-4` 防全对或全错时除零），再广播到每个回复 token：
 
 ```python
-# 1. 数据校验与分组
-
-assert len(all_generations) == len(all_finish_reasons) # all_generations 是模型生成的所有回复，all_finish_reasons 是每个回复的结束原因（如 "stop" 或 "length"），samples 是原始输入样本
-assert len(all_generations) == len(samples) * GENERATIONS_PER_SAMPLE # GENERATIONS_PER_SAMPLE 是一个超参数，表示对每个输入样本 sample，要生成多少个不同的回复（例如 3 个）。所以总回复数 = 样本数 × 每样本生成数。
-
-# 将所有生成的回复按样本分组。例如，如果 GENERATIONS_PER_SAMPLE=3，那么 groups = [[0,1,2], [3,4,5], ...]，其中 [0,1,2] 对应第一个样本生成的三个回复
-groups = [
-    list(range(i, i + GENERATIONS_PER_SAMPLE)) for i in range(0, len(all_generations), GENERATIONS_PER_SAMPLE)
-]
-
-# 2. 初始化存储变量
-
-all_query_token_ids, all_responses_token_ids, all_samples, all_rewards = [], [], [], []
-stats = { "response_lengths": [], "rewards": [], "non_stop_rate": [], }
-
-# 3. 核心循环：对每个样本及其生成的回复组进行处理
-# 对于当前样本 sample，获取它对应的 group_indices（如 [0,1,2]），然后提取出该组的结束原因、token ID 和解码后的文本
 for sample, group_indices in zip(samples, groups):
-    finish_reasons = [all_finish_reasons[i] for i in group_indices]
     response_token_ids = [all_generations[i] for i in group_indices]
     responses = tokenizer.batch_decode(response_token_ids, skip_special_tokens=False)
 
-    # 对组内的每一个回复 resp，调用 compute_reward 函数计算其奖励分数。compute_reward 是你自定义的函数，比如判断数学题是否答对、代码是否能运行等
+    # 1. 调用可验证奖励函数（如数学对错、代码单测）为组内每条回复打分
     rewards_and_metrics = [compute_reward(resp, sample, EOS_TOKEN) for resp in responses]
-    rewards, reward_metrics = zip(*rewards_and_metrics) # zip(*rewards_and_metrics) 将 (reward, metrics) 元组解包成两个列表：rewards 和 reward_metrics
+    rewards, reward_metrics = zip(*rewards_and_metrics)
 
-    # 4. 关键步骤：计算组内归一化的“优势” (Advantages)
+    # 2. 组内 z-score 归一化优势（+ 1e-4 防止组内奖励全相同时方差为 0 导致 NaN）
     rewards = np.array(rewards)
-    advantages = (rewards - rewards.mean()) / (rewards.std() + 1e-4) # rewards - rewards.mean()：计算每个回复的奖励相对于组内平均值的偏差; 除以组内标准差，得到 z-score; 当组内所有奖励都相同时（标准差为 0），直接除以 0 会导致 NaN 错误。加上一个极小的常数 1e-4 可以避免这种情况，保证计算稳定
+    advantages = (rewards - rewards.mean()) / (rewards.std() + 1e-4)
 
-    # 将每个回复的标量优势值 resp_adv 扩展为一个序列，使其长度与回复的 token 数相同,目的是为了让优势信号可以与每个 token 的 log-probability 对齐，从而计算策略梯度损失
+    # 3. 将回复级标量优势广播到每个 response token，对齐 log-probability 维度
     per_token_advantages = [[adv] * len(resp) for adv, resp in zip(advantages, response_token_ids)]
+```
 
-    # 5. 收集最终数据并返回
-    # 将当前组的数据（奖励、样本、token ID）追加到全局列表中，以便后续统一处理
-    all_query_token_ids.extend([sample["input_ids"]] * GENERATIONS_PER_SAMPLE)
-    all_responses_token_ids.extend(response_token_ids)
-    all_advantages.extend(per_token_advantages)
+<details>
+<summary>展开查看完整可运行代码：create_training_episodes（约 64 行）</summary>
 
-    # 记录一些有用的统计信息，如平均奖励、未正常结束的比例、回复长度等
-    stats["rewards"].extend(rewards)
-    stats["non_stop_rate"].extend([fr != "stop" for fr in finish_reasons])
-    stats["response_lengths"].extend([len(ids) for ids in response_token_ids])
+```python
+def create_training_episodes(
+    samples,
+    all_generations,
+    all_finish_reasons,
+    tokenizer,
+    EOS_TOKEN: str,
+    GENERATIONS_PER_SAMPLE: int,
+):
+    # 1. 数据校验与分组
 
-    for rm in reward_metrics:
-        for k, v in rm.items():
-            stats.setdefault(f"reward_metrics/{k}", []).append(v)
+    assert len(all_generations) == len(all_finish_reasons) # all_generations 是模型生成的所有回复，all_finish_reasons 是每个回复的结束原因（如 "stop" 或 "length"），samples 是原始输入样本
+    assert len(all_generations) == len(samples) * GENERATIONS_PER_SAMPLE # GENERATIONS_PER_SAMPLE 是一个超参数，表示对每个输入样本 sample，要生成多少个不同的回复（例如 3 个）。所以总回复数 = 样本数 × 每样本生成数。
 
-# 将所有数据打包成一个字典 episodes 返回，供后续的 compute_pg_loss 函数使用
-episodes = {
+    # 将所有生成的回复按样本分组。例如，如果 GENERATIONS_PER_SAMPLE=3，那么 groups = [[0,1,2], [3,4,5], ...]，其中 [0,1,2] 对应第一个样本生成的三个回复
+    groups = [
+        list(range(i, i + GENERATIONS_PER_SAMPLE)) for i in range(0, len(all_generations), GENERATIONS_PER_SAMPLE)
+    ]
+
+    # 2. 初始化存储变量
+
+    all_query_token_ids, all_response_token_ids, all_advantages = [], [], []
+    stats = {"response_lengths": [], "rewards": [], "non_stop_rate": []}
+
+    # 3. 核心循环：对每个样本及其生成的回复组进行处理
+    # 对于当前样本 sample，获取它对应的 group_indices（如 [0,1,2]），然后提取出该组的结束原因、token ID 和解码后的文本
+    for sample, group_indices in zip(samples, groups):
+        finish_reasons = [all_finish_reasons[i] for i in group_indices]
+        response_token_ids = [all_generations[i] for i in group_indices]
+        responses = tokenizer.batch_decode(response_token_ids, skip_special_tokens=False)
+
+        # 对组内的每一个回复 resp，调用 compute_reward 函数计算其奖励分数。compute_reward 是你自定义的函数，比如判断数学题是否答对、代码是否能运行等
+        rewards_and_metrics = [compute_reward(resp, sample, EOS_TOKEN) for resp in responses]
+        rewards, reward_metrics = zip(*rewards_and_metrics) # zip(*rewards_and_metrics) 将 (reward, metrics) 元组解包成两个列表：rewards 和 reward_metrics
+
+        # 4. 关键步骤：计算组内归一化的“优势” (Advantages)
+        rewards = np.array(rewards)
+        advantages = (rewards - rewards.mean()) / (rewards.std() + 1e-4) # rewards - rewards.mean()：计算每个回复的奖励相对于组内平均值的偏差; 除以组内标准差，得到 z-score; 当组内所有奖励都相同时（标准差为 0），直接除以 0 会导致 NaN 错误。加上一个极小的常数 1e-4 可以避免这种情况，保证计算稳定
+
+        # 将每个回复的标量优势值 resp_adv 扩展为一个序列，使其长度与回复的 token 数相同,目的是为了让优势信号可以与每个 token 的 log-probability 对齐，从而计算策略梯度损失
+        per_token_advantages = [[adv] * len(resp) for adv, resp in zip(advantages, response_token_ids)]
+
+        # 5. 收集最终数据并返回
+        # 将当前组的数据（样本、回复 token ID、优势）追加到全局列表中，以便后续统一处理
+        all_query_token_ids.extend([sample["input_ids"]] * GENERATIONS_PER_SAMPLE)
+        all_response_token_ids.extend(response_token_ids)
+        all_advantages.extend(per_token_advantages)
+
+        # 记录一些有用的统计信息，如平均奖励、未正常结束的比例、回复长度等
+        stats["rewards"].extend(rewards)
+        stats["non_stop_rate"].extend([fr != "stop" for fr in finish_reasons])
+        stats["response_lengths"].extend([len(ids) for ids in response_token_ids])
+
+        for rm in reward_metrics:
+            for k, v in rm.items():
+                stats.setdefault(f"reward_metrics/{k}", []).append(v)
+
+    # 将所有数据打包成一个字典 episodes 返回，供后续的 compute_pg_loss 函数使用
+    episodes = {
         "all_query_token_ids": all_query_token_ids,
-        "all_response_token_ids": all_responses_token_ids,
+        "all_response_token_ids": all_response_token_ids,
         "all_advantages": all_advantages,
     }
 
     return episodes, stats
 ```
 
-**GRPO 的实际效果**
+</details>
 
-GRPO 的实际效果如何呢？下图展示了在两个数学推理基准测试上的模型性能：
+**GRPO 实验效果**
 
 <div align="center">
   <img src="./images/14-5-grpo与其他训练方法在两个数学推理基准测试上的模型性能对比.png" alt="GRPO与其他训练方法在两个数学推理基准测试上的模型性能对比" width="800">
   <p><em>图 6. GRPO与其他训练方法在两个数学推理基准测试上的模型性能对比</em></p>
 </div>
 
-左图 GSM8K 是一个小学数学应用题数据集，右图 MATH 这是一个更难的高中数学竞赛题数据集。Y轴是准确率（Acc %），X轴是训练步数（Steps）。图中有多条曲线，代表不同的训练方法：
+在 GSM8K（小学数学）与 MATH（高中竞赛数学）上对比四种方法可见：
 
-- RFT (Reinforcing Fine-Tuning)：这是最基础的方法。它只奖励“正确答案”，而不考虑生成过程。可以理解为“只要结果对，不管过程”。在图中用紫色线表示。
-- Online RFT：这是 RFT 的在线版本，可能意味着它在训练过程中会动态地采样和更新，而不是使用固定的数据集。在图中用绿色线表示。
-- GRPO+OS (Group Relative Policy Optimization + Online Sampling)：这是标准的 GRPO 方法，即我们之前讨论的“组内 z-score 归一化”优势计算。在图中用橙色线表示。
-- GRPO+PS (Group Relative Policy Optimization + Process Supervision)：这是在 GRPO 基础上，额外加入了“过程监督”（Process Supervision）。这意味着不仅奖励最终答案，还奖励正确的解题步骤。在图中用蓝色线表示。
+- **显著超越拒绝采样微调**：无论仅用结果监督（GRPO+OS，橙线）还是引入步骤监督（GRPO+PS，蓝线），均明显高于从固定 SFT 模型筛正样本微调的 RFT（紫线）与实时策略采样的 Online RFT（绿线）。
+- **过程监督锦上添花**：GRPO+PS 多数步数略高于 GRPO+OS，但单靠低成本的结果监督已获得绝大部分增益。
+- **训练更平滑稳定**：相较剧烈波动的 RFT 曲线，GRPO 在两项基准上均展现出更稳健的收敛趋势。
 
-从两张图中我们可以得出以下结论：
+### 3.4 GRPO 的偏差与 Dr. GRPO 修正
 
-- GRPO 显著优于 RFT：无论是 GSM8K 还是 MATH，橙色线（GRPO+OS）和蓝色线（GRPO+PS）都明显高于紫色线（RFT）。这说明 GRPO 算法本身是有效的，它能帮助模型学习到更好的策略，从而获得更高的准确率。
-- 过程监督（PS）带来额外增益：在大多数训练步数下，蓝色线（GRPO+PS）略高于橙色线（GRPO+OS）。这表明，如果能够提供关于“解题过程”的监督信号，模型的性能可以得到进一步提升。
-- GRPO 的稳定性：相比于波动较大的 RFT 和 Online RFT 曲线，GRPO 的曲线相对更平滑，这反映了其算法设计的稳定性。
-
-### 3.4 GRPO 的潜在缺陷：长度偏差 (Length Bias)
-
-虽然 GRPO 效果拔群，但学术界（如 "Dr. GRPO" 论文）指出其数学上存在瑕疵：
-
-**有偏梯度**
-
-GRPO 通过“组内 z-score”来归一化奖励或计算优势，这样做是为了在不引入值函数的情况下提高训练稳定性。然而，计算这个 z-score 中涉及的标准差（stdev）可能依赖于所观察到的样本（可能与当前策略的输出有关），从而使得整个过程不再是严格意义上无偏的基线减法，可能会在理论上引入微小的偏差。
-
-一个无偏梯度版本的 GRPO 是怎样的？
+GRPO 虽轻量化有效，但 Dr. GRPO 论文指出其目标函数中的两项归一化破坏了无偏策略梯度，分别引入**问题难度偏差**与**响应长度偏差**（图 7）：
 
 <div align="center">
   <img src="./images/14-6-Dr-GRPO与标准的GRPO的数学公式与性能对比.png" alt="Dr.GRPO与标准的GRPO的数学公式与性能对比" width="800">
   <p><em>图 7. Dr.GRPO与标准的GRPO的数学公式与性能对比</em></p>
 </div>
 
-Dr. GRPO 的核心改动在于移除了 GRPO 原有的 $\frac{1}{|o_i|}$​（响应长度归一化）和 $\frac{1}{\text{std}(\{R(q, o_1), \dots, R(q, o_G)\})}$​（标准差归一化），从而修正了 GRPO 中存在的响应长度偏见和问题难度偏见。
+- **问题难度偏差（$1/\text{std}$）**：仅减去组内均值 $R(q, o_i) - \text{mean}(\cdot)$ 仍保持无偏策略梯度（仅差常数因子 $\frac{G-1}{G}$），但再除以依赖样本的标准差后引入偏差。对 0/1 奖励，成功率为 $p$ 时标准差约 $\sqrt{p(1-p)}$，导致极易（$p \to 1$）或极难（$p \to 0$）题目因分母极小反而获得过大梯度权重。
+- **响应长度偏差（$1/|o_i|$）**：逐序列平均使每个 token 的优势按如下比例缩放：
 
-右图展示了 GRPO 和 Dr. GRPO 在训练过程中的奖励（Reward）与输出长度（Output length）之间的关系。Dr. GRPO 通过移除偏见，有效地阻止了模型生成不必要的冗长响应（尤其是在回答错误时），从而提高了 token 效率。
-
-**长度偏见**
-
-标准差被用来“加权”（upweights）那些“太容易”或“太难”的问题。
-
-这种偏见源于在GRPO（Group Relative Policy Optimization）的目标函数中，将优势函数（Advantage）除以响应的长度 \(|o_i|\)。
-
-GRPO的目标函数中，针对单个响应 $o_i$ 在时间步 $t$ 的梯度更新部分会涉及以下项：
-
-$$ 
-\dots \times \frac{\hat{A}_{i,t}}{|o_i|} \dots 
+$$
+\dots \times \frac{\hat{A}_{i,t}}{|o_i|} \dots
 $$
 
-其中：
-*   $|o_i|$ ：表示响应 $o_i$ 的长度（token数量）。
-*   $hat{A}_{i,t}$ ：是优势函数，其计算方式为 $\hat{A}_{i,t} = R(q, o_i) - \text{mean}(\{R(q, o_1), \dots, R(q, o_G)\}) / \text{std}(\{R(q, o_1), \dots, R(q, o_G)\})$ ，其中 $R(q, o_i)$ 是响应 $o_i$ 的回报（reward）。
+答对（$\hat{A}_{i,t} > 0$）时短回复获得更大正向梯度（偏好简洁），答错（$\hat{A}_{i,t} < 0$）时长回复的负梯度反而被拉长稀释，从而诱导“**越错越长**”。
 
-**对正确回答的影响（正优势）**： 当优势函数 $\hat{A}_{i,t}$ 为正（ $\hat{A}_{i,t} > 0$ )，表示一个正确的回答）时，将 $\hat{A}_{i,t}$ 除以较小的响应长度 $|o_i|$ 会得到一个更大的值。这意味着模型会收到更大的梯度更新，从而激励模型倾向于生成更短的正确答案，即偏好简洁性。
+Dr. GRPO 直接移除 $\frac{1}{|o_i|}$ 与 $\frac{1}{\text{std}}$（且原论文在规则型 RLVR 实验中进一步将 KL 系数设为 $\beta = 0$、省去参考模型），得到无偏改进目标（其中 $r_{i,t}(\theta)$ 为新旧策略概率比）：
 
-**对错误回答的影响（负优势）**： 当优势函数  $\hat{A}_{i,t}$  为负 ( $\hat{A}_{i,t} < 0$ )，表示一个错误的回答）时，将 $\hat{A}_{i,t}$ 除以较大的响应长度 $|o_i|$ 会得到一个相对较小（即负得不那么厉害）的惩罚。这意味着模型对较长的错误回答的惩罚会减轻。
+$$
+\mathcal{J}_{\text{Dr.GRPO}}(\theta)
+= \mathbb{E}_{q,\, \{o_i\}_{i=1}^G}\!\left[
+\frac{1}{G} \sum_{i=1}^{G} \sum_{t=1}^{|o_i|}
+\min\!\Big(r_{i,t}(\theta)\hat{A}_{i,t},\ \text{clip}\big(r_{i,t}(\theta), 1-\epsilon, 1+\epsilon\big)\hat{A}_{i,t}\Big)
+\right]
+$$
 
-这种机制导致模型在生成错误回答时，更倾向于生成更长的响应，这是一种“越错越长”的现象。
+此时仅保留去均值优势 $\hat{A}_{i,t} = R(q, o_i) - \text{mean}(\{R(q, o_1), \dots, R(q, o_G)\})$；工程中常除以固定常数最大生成长度 $L_{\max}$ 来稳定梯度尺度而不引入长度偏差。
+
+如图 7 右图所示，该无偏修正有效遏制了错误回复的无效拉长，在相同甚至更高奖励下显著提升 token 效率。
+
+**GRPO 两大偏差与 Dr. GRPO 修正对照表**
+
+| 偏差类型 | GRPO 原始归一化项 | 成因与负面影响 | Dr. GRPO 修正方式 |
+| --- | --- | --- | --- |
+| **问题难度偏差** | 优势项 $\frac{1}{\text{std}(\{R(q, o_1), \dots, R(q, o_G)\})}$ | 0/1 奖励标准差约 $\sqrt{p(1-p)}$，极易/极难题目权重过大且梯度有偏 | 移除标准差归一化，保留无偏去均值优势 $R(q, o_i) - \text{mean}(\cdot)$ |
+| **响应长度偏差** | 目标函数逐序列平均项 $\frac{1}{\lvert o_i \rvert}$ | 正优势偏短、负优势下回复越长惩罚越轻，诱导“越错越长” | 移除 $\frac{1}{\lvert o_i \rvert}$ 归一化，消除长错答惩罚衰减，提升 token 效率 |
 
 ## 4 案例研究
 
-这里我们介绍三个关于 RLVR 的工作：
-- Deepseek R1：是许多近期 RLVR 工作的核心，包含许多有趣的细节。
-- Kimi K1.5：与 R1 同时期，RLVR 提供了与 R1 互补的细节。
-- Qwen 3：最新的开源推理模型尝试，低数据量 RLVR
+算法轻量化与去偏完成后，接下来看**工业界推理模型落地**：串联 DeepSeek-R1、小样本 SFT/RL 对比、Kimi k1.5 与 Qwen3，观察 RLVR 如何转化为可控的长思维链推理能力。
 
-### 4.1 DeepSeek R1
+### 4.1 DeepSeek-R1
 
-[DeepSeek R1](https://arxiv.org/pdf/2501.12948)这篇论文引起了不小的轰动。
+[DeepSeek-R1](https://arxiv.org/abs/2501.12948) 凭借三项突破引发广泛关注（图 8）：推理能力媲美 OpenAI o1-1217；开源极简 RLVR 配方，打破对 PRM 与 MCTS 的路径依赖；系统揭示了纯 RL 涌现与大模型蒸馏规律。
 
 <div align="center">
   <img src="./images/14-7-DeepSeek-R1引起广泛的关注.png" alt="DeepSeek-R1引起广泛的关注" width="800">
   <p><em>图 8. DeepSeek-R1引起广泛的关注</em></p>
 </div>
 
-R1 有何特别之处？
-
-- 性能超越 OpenAI O1
-- 开放的 RL 配方（且相当简单）
-    - 终结了关于 MCTS/PRM 必要性的猜测
-- SFT 见解（包括 R1-zero 和 distil-r1）
-
-他们沿用来自 DeepSeekMath 这篇论文里的 GRPO 成果。
+DeepSeek-R1 沿用 DeepSeekMath 验证有效的 GRPO 框架（图 9，详见 3.3 节），并将纯强化学习推进至大规模复杂推理场景。
 
 <div align="center">
   <img src="./images/14-8-GRPO和其他算法的对比.png" alt="GRPO和其他算法的对比" width="800">
   <p><em>图 9. GRPO和其他算法的对比</em></p>
 </div>
 
-该图展示了在两个数据集——GSM8K（左图）和 MATH（右图）——上，四种不同算法（RFT、Online RFT、GRPO+OS、GRPO+PS）在训练过程中准确率（Acc %）随训练步数（Steps）的变化。
+**DeepSeek-R1-Zero：纯 RL 与“Aha Moment”**
 
-DeepSeek R1 的成功证明了**纯强化学习**在推理任务上的巨大潜力。
+团队先在基座 `DeepSeek-V3-Base` 上直接运行 GRPO（零 SFT 冷启动），奖励仅含规则型**准确性奖励**与**格式奖励**（要求用 `<think>` 与 `</think>` 包裹思考过程、`<answer>` 与 `</answer>` 输出最终答案）。
 
-**R1-Zero：纯粹的 RL**
-
-*   **设置**: 直接在 Base 模型（DeepSeek-V3）上运行 GRPO。
-*   **奖励**:
-    *   **准确性奖励**: 答案对不对？（通过规则匹配或编译器验证）。
-    *   **格式奖励**: 强制模型使用 `<think>` 和 `</think>` 标签包裹思维过程。
-    - 数据：未公开
+完全绕开神经奖励模型与人工步骤干预，既杜绝了奖励黑客，也给策略留出自由探索长推理路径的空间。
 
 <div align="center">
   <img src="./images/14-9-Deepseek-R1-Zero和OpenAI-o1在相关推理基准上的性能对比.png" alt="Deepseek-R1-Zero和OpenAI-o1在相关推理基准上的性能对比" width="800">
   <p><em>图 10. Deepseek-R1-Zero和OpenAI-o1在相关推理基准上的性能对比</em></p>
 </div>
 
-在大多数情况下，DeepSeek-R1 与 o1-mini 的表现相当或更好，并且在几个任务上与 o1-0912 的表现相当。但在代码领域 DeepSeek-R1 的表现不如 o1 模型。
-
-**Deepseek-R1-Zero 产生了有趣的现象** **Aha Moment (顿悟时刻)**: 模型在训练中期开始学会自我反思（Self-correction），例如“等等，我算错了，应该重新尝试...”。
+如图 10 所示，DeepSeek-R1-Zero 在数学与推理基准上追平或超越 o1-mini、逼近 o1-0912，仅在代码竞赛（LiveCodeBench、CodeForces）上弱于 o1。训练中，模型平均思考长度自然增长（图 11），并在中期涌现自我回溯与纠错策略（**Aha Moment**，如频繁出现“等等”重新验算，图 12）。
 
 <div align="center">
   <img src="./images/14-10-DeepSeek-R1-Zero在训练期间的AIME准确率和在训练集上的平均响应长度.png" alt="DeepSeek-R1-Zero在训练期间的AIME准确率和在训练集上的平均响应长度" width="800">
   <p><em>图 11. DeepSeek-R1-Zero在训练期间的AIME准确率和在训练集上的平均响应长度</em></p>
 </div>
 
-思维时间的增加促进了复杂行为的自主发展。 具体而言，DeepSeek-R1-Zero 越来越多地展现出高级推理策略，例如反思性推理和系统性地探索替代解决方案，显著提升了其在数学和编码等可验证任务上的表现。
-
 <div align="center">
   <img src="./images/14-11-aha-moment的发现.png" alt="aha moment的发现" width="800">
   <p><em>图 12. aha moment的发现</em></p>
 </div>
 
-值得注意的是，在训练过程中，DeepSeek-R1-Zero 表现出一个“顿悟时刻”，其特征是在反思过程中使用“等等”一词的频率突然增加。这一时刻标志着推理模式的显著变化，并清晰地展示了 DeepSeek-R1-Zero 的自我演化过程。
-
-**但也许有点言过其实？**
-
-GRPO 使用的是有偏的优化目标，当优化目标（无论是奖励模型还是 DPO 的损失函数）无意中偏向于特定长度的输出时，模型在追求最大化该目标的过程中，就会表现出“长度偏见”。
+**理性审视“Aha Moment”**：Dr. GRPO 指出，原版 GRPO 的 $\frac{1}{|o_i|}$ 偏差会推高错误回复的长度增长（图 13，见 3.4 节）；且基座 `DeepSeek-V3-Base` 在预训练后已具备部分自我反思模式（图 14），说明 RLVR 更多是在**放大与稳定**基座原有潜能，而非凭空创造推理能力。
 
 <div align="center">
   <img src="./images/14-6-Dr-GRPO与标准的GRPO的数学公式与性能对比.png" alt="Dr.GRPO与标准的GRPO的数学公式与性能对比" width="800">
   <p><em>图 13. Dr.GRPO与标准的GRPO的数学公式与性能对比</em></p>
 </div>
 
-基础模型早已表现出“aha moment”：
-
 <div align="center">
   <img src="./images/14-12-DeepSeek-V3-Base早已展现出aha-moment现象案例.png" alt="DeepSeek-V3-Base早已展现出aha-moment现象案例" width="800">
   <p><em>图 14. DeepSeek-V3-Base早已展现出aha-moment现象案例</em></p>
 </div>
 
-**DeepSeek-R1**
+**DeepSeek-R1：四阶段完整训练流水线**
 
-尽管 DeepSeek-R1-Zero 展现出强大的推理能力，但它也面临一些问题。DeepSeek-R1-Zero 在可读性差和语言混合等方面存在挑战，因为 DeepSeek-V3-Base 是在多种语言上进行训练的，特别是英语和中文。为解决这些问题，Deepseek 团队开发了 DeepSeek-R1，其流程如图 2 所示。
+由于基座经多语预训练且未经格式对齐，DeepSeek-R1-Zero 存在可读性差与中英混杂短板。为此，团队借助 R1-Zero 辅助构建冷启动数据，再按**四阶段流水线**训练出 DeepSeek-R1（图 15）：
 
 <div align="center">
   <img src="./images/14-13-Deepseek-R1开发流程.png" alt="Deepseek-R1开发流程" width="800">
   <p><em>图 15. Deepseek-R1开发流程</em></p>
 </div>
 
-**阶段 1：DeepSeek-R1-Zero**
-
-使用 DeepSeek-V3-Base 作为基础模型， 完全依赖于强化学习，奖励信号主要来自规则型奖励（Rule-based Reward），包括准确性（Accuracy）和格式（Format）奖励。
-
-**阶段 2：搞数据**
-
-DeepSeek-V3-Base 作为基座模型，使用**冷启动长思维链数据**进行 **SFT** 训练得到 **DeepSeek-R1-Dev1**。
-
-对于冷启动长思维链数据的收集，具体来说，他们首先收集了数千个高质量、多样化的推理提示。对于每个提示，使用 DeepSeek-R1-Zero 以 1.0 的相对较高 temperature 生成多个推理轨迹。接下来，过滤这些生成内容，只保留具有正确最终答案和可读格式的。对于数学输出，我们使用 sympy(https://www.sympy.org/) 进行解析和表达式比较；对于格式化，我们应用诸如重复检测和语言混合过滤之类的规则。最后，提示 DeepSeek-V3 来精炼推理和摘要，以确保正确的格式和人类友好的表达。特别是，为了解决语言混合问题，他们指示 DeepSeek-V3：“Translate the thinking process to the same language as the question.”。由于 DeepSeek-R1-Zero 的摘要仅提供最终答案，我们使用 Listing 1 中的摘要提示来生成一个简洁、易于人类阅读的解决方案，该解决方案概述了推理步骤和最终结果。
+- **冷启动数据构造**：用 R1-Zero 高温采样（`temperature = 1.0`）推理轨迹，经 [SymPy](https://www.sympy.org/) 数学等价性校验与防重复/防混语过滤，再结合 DeepSeek-V3 与人工精炼统一语言，并用图 16（Listing 1）提示补充人类可读解题摘要。
 
 <div align="center">
   <img src="./images/14-14-产生人类可读回答的提示.png" alt="产生人类可读回答的提示" width="800">
   <p><em>图 16. 产生人类可读回答的提示</em></p>
 </div>
 
-在 DeepSeek-R1-Dev1 的基础上，奖励信号使用基于规则的奖励（准确性+格式）和语言一致性奖励，进行 RL 训练得到 **DeepSeek-R1-Dev2**。
-
-**阶段 3：后训练**
-
-将 **DeepSeek-V3-Base** 作为基座模型，使用 **800k**（600k推理相关数据+200k非推理数据） 监督数据进行 **SFT** 训练得到 **DeepSeek-R1-Dev3**。
-
-通过从 DeepSeek-R1-Dev2 的检查点进行拒绝采样来生成推理轨迹，收集了大约 600k 个与推理相关的训练样本。
-
-对于非推理数据，例如写作、事实 QA、自我认知和翻译，采用 DeepSeek-V3 pipeline 并重用 DeepSeek-V3 的 SFT 数据集的部分内容。还整合了软件工程相关数据，包括程序修复和前端网页开发，以增强模型解决现实世界问题的能力。对于某些非推理任务，我们在通过提示回答问题之前，会调用 DeepSeek-V3 来生成潜在的 chain-of-thought。然而，对于较简单的查询，例如“hello”，我们不会提供 CoT 作为回应。最终，我们收集了约 200k 与推理无关的训练样本。
-
-在 DeepSeek-R1-Dev3上继续进行 RL，对于推理数据使用基于规则的奖励；通用数据由于没有一个明确的对错规则奖励信号，采用 Reward Models 来捕捉复杂且细致场景中的人类偏好，从 helpful 和 safety 两个角度计算奖励。
-
-**DeepSeek-R1 效果如何呢？**
+- **阶段 1（冷启动 SFT → Dev-1）**：用数千条高质量长 CoT 微调 `DeepSeek-V3-Base`，确立清晰可读的推理起点。
+- **阶段 2（面向推理的 RL → Dev-2）**：在 Dev-1 上运行 GRPO，除准确性与格式奖励外新增**语言一致性奖励**，消除多语混杂。
+- **阶段 3（拒绝采样与 800k SFT → Dev-3）**：从 Dev-2 拒绝采样 **600k 推理数据**，合并复用 DeepSeek-V3 管线收集的 **200k 非推理数据**（写作、问答、翻译与软件工程等；按需附带 CoT，对“hello”等简单查询不加思考），重新微调 `DeepSeek-V3-Base`。
+- **阶段 4（全场景 RL → DeepSeek-R1）**：在 Dev-3 上融合规则型可验证奖励（推理）与偏好奖励模型（通用 helpfulness 与 safety），在强推理与通用对齐间取得平衡（图 17）。
 
 <div align="center">
   <img src="./images/14-15-DeepSeek-R1和其他模型的比较.png" alt="DeepSeek-R1和其他模型的比较" width="800">
   <p><em>图 17. DeepSeek-R1和其他模型的比较</em></p>
 </div>
 
-**蒸馏：我们可以将非推理模型转换为推理模型吗？**
+**蒸馏与小样本路线对比**
 
-R1 的另一个巨大贡献是证明了**大模型的推理能力可以蒸馏给小模型**。使用 R1 生成的 800k 条数据微调 Qwen2.5，让学生模型（Qwen2.5）学会教师模型（R1）的推理能力！
+- **大规模蒸馏（纯 SFT 赋能小模型）**：直接用上述 800k 数据微调 **Qwen2.5（1.5B–32B）** 与 **Llama-3（8B / 70B）**（未额外做 RL），即可将 R1 推理能力迁移至小模型——如 `DeepSeek-R1-Distill-Qwen-32B` 在 AIME 2024 达 72.6、MATH-500 达 94.3，大幅超越 GPT-4o 与 Claude-3.5-Sonnet（图 18）。论文对比实验还揭示了一个关键规律：**对 32B 级小模型，直接从强推理教师蒸馏远比在其自身从零跑大规模 RL 更高效、上限更高**；但若要突破现有智能边界，仍离不开超大基座上的 RLVR 探索。
 
 <div align="center">
   <img src="./images/14-16-Deepseek-R1蒸馏模型和其他模型的比较.png" alt="Deepseek-R1蒸馏模型和其他模型的比较" width="800">
   <p><em>图 18. Deepseek-R1蒸馏模型和其他模型的比较</em></p>
 </div>
 
-**使用少量高质量 SFT 样本提升数学推理能力**
-
-除了 Deepseek-R1 这种范式可以得到一个强大的推理模型外，我们直接使用 Base+SFT 也可以得到一个性能不错的推理模型。
+- **小样本 SFT（s1 / LIMO）**：[s1](https://arxiv.org/pdf/2501.19393) 用 1,000 条长 CoT 微调 `Qwen2.5-32B-Instruct`，并在推理期通过 **Budget Forcing**（插入“Wait”延长思考或按上限截断）调控计算（图 19）；[LIMO](https://arxiv.org/pdf/2502.03387) 仅用 817 条精选样本也在同一 32B 基座上大幅提分（图 20）。但两者强依赖强基座，在 7B/3B 模型上收益明显减弱。
 
 <div align="center">
   <img src="./images/14-17-s1使用1k高质量样本提高数学推理能力.png" alt="s1使用1k高质量样本提高数学推理能力" width="800">
   <p><em>图 19. s1使用1k高质量样本提高数学推理能力</em></p>
 </div>
 
-李飞飞团队的文章[s1: Simple test-time scaling](https://arxiv.org/pdf/2501.19393)使用 1k 个高质量、带有长思维链的数据，在 Qwen2.5-32B-Instruct 上进行 SFT 从而获得了强大的数学推理能力。
-
-上海交通大学的刘鹏飞团队在[LIMO: Less is More for Reasoning](https://arxiv.org/pdf/2502.03387)中也得到了相似的结论，使用 800 个高质量个高质量、带有长思维链的数据，在 Qwen2.5-32B-Instruct 上进行 SFT 大大提高了模型的数学推理能力。
-
 <div align="center">
-  <img src="./images/14-18-limo使用800高质量样本提高数学推理能力.png" alt="s1使用1k高质量样本提高数学推理能力" width="800">
-  <p><em>图 20. s1使用1k高质量样本提高数学推理能力</em></p>
+  <img src="./images/14-18-limo使用800高质量样本提高数学推理能力.png" alt="LIMO使用约800条高质量样本提高数学推理能力" width="800">
+  <p><em>图 20. LIMO 使用约 800 条（精确为 817 条）高质量样本提高数学推理能力</em></p>
 </div>
 
-> 但需要注意的是，通过少量样本来提高模型推理能力对于基座模型的能力要求比较高，上述结果在 Qwen2.5-32B-Instruct 效果较好，但是在 Qwen2.5-7B-Instruct 和 Qwen2.5-3B-Instruct 上效果较差。
-
-**使用少量高质量样本进行 RL提升数学推理能力**
-
-通过 Base+RL 这种路线同样可以获得推理模型，除了 Deepseek-R1-Zero外，[LIMR](https://arxiv.org/abs/2502.11886)（Qwen2.5-Math-7B+PPO）和[Less is More: Improving LLM Alignment via Preference Data Selection](https://arxiv.org/abs/2502.14560)（llama3-8B+DPO）两篇工作也证明了这条路线的可行性。
+- **小样本 RLVR（LIMR）**：[LIMR](https://arxiv.org/abs/2502.11886) 在 `Qwen2.5-Math-7B` 上基于 PPO 仅筛选 **1,389 条**样本，即匹敌甚至超越 **8,523 条**全量训练；如图 21 所示，其在 7B 规模上取得 58.1 均分，远超 s1（38.0）与 LIMO（45.7）。（文献辨析：同期 [Less is More](https://arxiv.org/abs/2502.14560) 研究通用偏好筛选与离线 DPO，而非数学 RLVR。）
 
 <div align="center">
   <img src="./images/14-19-limr与其他模型的性能比较.png" alt="limr与其他模型的性能比较" width="800">
   <p><em>图 21. limr与其他模型的性能比较</em></p>
 </div>
 
-**不成功的尝试**
+**推理模型训练路线对比**
 
-Deepseek-R1 团队也分享了他们在 DeepSeek-R1 开发的早期阶段，做的一些失败的尝试：
+| 代表工作 | 训练范式 | 数据需求 | 核心优缺点 |
+| --- | --- | --- | --- |
+| **DeepSeek-R1-Zero** | Base + 纯 RL（GRPO + 规则奖励） | 仅需可验证推理题，无 SFT 冷启动 | 验证纯 RL 可涌现长思考与反思；但可读性差、语言混杂 |
+| **DeepSeek-R1** | 冷启动 SFT + 多阶段 RL + 800k SFT | 数千冷启动 CoT + 800k SFT（600k 推理 + 200k 非推理） | 性能媲美 o1，兼顾可读性与通用能力，可蒸馏；开销与复杂度高 |
+| **s1 / LIMO** | 强指令模型 + 小样本长 CoT SFT | 817–1,000 条精选长思维链 | 成本极低、实现简单；强依赖强基座（32B 佳，7B/3B 弱） |
+| **LIMR** | Base + 小样本 RLVR（PPO + 筛选） | 仅筛选 1,389 条样本（匹敌 8,523 条全量） | 7B 规模依然高效；依赖高质量样本筛选机制 |
 
-**过程奖励模型（Process Reward Model, PRM）**：PRM试图通过对中间推理步骤进行评估来 rerank、引导搜索或改进思路，但在实际应用中存在若干问题。
-- 难以明确界定细粒度的中间步骤。很难给出一个通用、可自动化评估的“正确中间步骤”定义，导致对中间过程的逐步注释和评估困难。
-- 判断当前中间步骤是否正确的挑战性。自动标注一个中间步骤的正确性往往不可靠，人工标注规模难以扩展，难以在大规模训练中落地。
-- 引入模型后易产生奖励黑客行为，且成本高。一旦引入基于模型的奖励，模型可能找到作弊路径来提升奖励，从而偏离真实目标；另外，重新训练奖励模型需要额外的算力和数据，增加训练管线的复杂度和成本。
+**不成功的尝试：PRM 与 MCTS**
 
-**蒙特卡洛树搜索（MCTS）**：受 AlphaGo 和 AlphaZero 的启发，他们探索了使用蒙特卡洛树搜索（MCTS）来增强测试时计算的可扩展性。 这种方法涉及将答案分解成更小的部分，以允许模型系统地探索解空间。 为了实现这一点，提示模型生成多个标签，这些标签对应于搜索所需的特定推理步骤。
-
-- 与搜索空间相对明确的国际象棋不同，token 生成呈现出指数级更大的搜索空间。 为了解决这个问题，我们为每个节点设置了最大扩展限制，但这可能导致模型陷入局部最优。
-- 其次，价值模型直接影响生成质量，因为它指导着搜索过程的每一步。 训练一个细粒度的价值模型本身就很困难，这使得模型难以进行迭代改进。 虽然 AlphaGo 的核心成功依赖于训练一个价值模型来逐步提升其性能，但由于 token 生成的复杂性，这一原理在我们当前的设置中难以复制。
-
-总之，虽然 MCTS 在与预训练的价值模型配对时可以在推理过程中提高性能，但通过自我搜索迭代地提升模型性能仍然是一个重大挑战。
+- **过程奖励模型（PRM）**：开放推理难以界定通用步骤边界；中间步骤自动标注误差大而人工不可扩展；引入神经 RM 易触发奖励黑客并增加重训成本。
+- **蒙特卡洛树搜索（MCTS）**：开放 token 空间呈指数膨胀（限制扩展又易局部最优），且极难迭代训练高精度细粒度价值模型；MCTS 可用于推理期搜索，难作训练期自博弈主框架。
 
 ### 4.2 Kimi k1.5
 
-**长思维链推理策略**
+同期发布的 Kimi k1.5 在数学、代码与视觉推理上与 OpenAI o1 相当甚至领先（图 22），其工程配方由**提示集管理、Long-CoT SFT、在线镜像下降 RL 与长度奖励**组成，与 DeepSeek-R1 形成互补。
 
 <div align="center">
   <img src="./images/14-20-Kimi-k1.5的长思维链结果.png" alt="Kimi-k1.5的长思维链结果" width="800">
   <p><em>图 22. Kimi-k1.5的长思维链结果</em></p>
 </div>
 
-关键步骤：
-- 数据构建（困难度过滤）
-- Long-CoT SFT
-- RL（使用它们自己的策略梯度损失）
+**提示集管理与 Long-CoT SFT**
 
-**数据管理**
+- **提示集三原则**：跨 STEM、编程与通用推理的**多样覆盖**；按模型自身能力自适应分级并剔除极简题的**均衡难度**；剔除选择题、判断题与难校验题，并做**无 CoT 盲猜过滤**（不思考在 $N=8$ 次内猜对即移除），严防假阳性验证与奖励黑客。
+- **Long-CoT SFT 预热**：从精炼提示集中借提示工程主动构造少量经严格验证的长 CoT 轨迹（覆盖文本与图像）进行微调，为后续 RL 预热类人反思范式。
 
-RL 提示集（Prompt Set）的质量和多样性在确保强化学习的有效性方面起着关键作用。一个精心构建的提示集不仅能引导模型进行鲁棒推理，还能减轻奖励黑客和对表面模式过拟合的风险。具体来说，三个关键属性定义了一个高质量的 RL 提示集：
+**Kimi RL：在线镜像下降（OMD）**
 
-- 多样化覆盖：提示应涵盖广泛的学科，如 STEM、编码和通用推理，以增强模型的适应性并确保在不同领域的广泛适用性。kimi 团队开发了一个标签系统，按领域和学科对提示进行分类，确保在不同学科领域之间保持均衡的代表性
-- 平衡的难度：提示集应包含易、中、难等不同难度问题的良好分布范围，以促进渐进式学习并防止对特定复杂程度的过拟合。采用一种基于模型的方法，该方法利用模型自身的能力来适应性地评估每个提示的难度。通过利用这种方法，可以预先过滤掉大多数非常简单的样本，并在 RL 训练期间轻松探索不同的采样策略。
-- 精确的可评估性：提示应允许验证者进行客观可靠的评估，确保模型性。为了避免潜在的奖励黑客，需要确保每个提示的推理过程和最终答案都可以被准确验证。实证观察表明，一些复杂的推理问题可能具有相对简单且易于猜测的答案，这会导致错误的正面验证——即模型通过错误的推理过程得出正确答案。为了解决这个问题，他们排除了容易出现此类错误的问题，例如选择题、判断题和证明题。此外，对于通用问答任务，我们提出了一种简单而有效的方法来识别和移除易于被黑客攻击的提示。具体来说，我们提示模型在没有任何 CoT 推理步骤的情况下猜测潜在答案。如果模型在 N 次尝试内预测出正确答案，则该提示被认为太容易被黑客攻击而被移除。他们发现设置 N = 8 可以移除大多数易于被黑客攻击的提示。
-
-**长思维链（Long-CoT）SFT**
-
-在模型进入复杂的强化学习阶段之前，通过监督微调，让模型初步学会并内化一套高质量、类似人类的复杂推理能力。这就像给模型进行“预热”，确保它在后续的 RL 训练中能更好地理解和利用奖励信号，生成有价值的推理过程。
-
-从精炼过的 RL 提示集（RL prompt set）中选取问题。利用“提示工程”（prompt engineering）技术，为这些问题构建出少量但高质量的“长 CoT 推理路径”。这些路径包含经过精确验证的推理步骤，适用于文本和图像输入。类似拒绝采样（RS），但其侧重点是通过精心设计的提示来“引导”模型生成长 CoT 推理路径，而非简单地从大量随机生成中选择最佳结果。通过以上步骤我们就构建好了一个用于 SFT 的数据集。
-
-**Kimi RL**
-
-我们希望最大化模型在参考答案上的期望奖励，同时不让模型偏离原始行为太多，目标函数为：
+设问题为 $x$、标准答案为 $y^*$、思维链与最终回答为 $(z, y)$，可验证奖励 $r(x, y, y^*) \in \{0, 1\}$。与隐式奖励的 DPO 不同，Kimi k1.5 直接在第 $i$ 轮优化 KL 正则化期望奖励：
 
 $$
-\max_{\theta} \mathbb{E}_{(x,y^*) \sim \mathcal{D}} \left[ \mathbb{E}_{(y,z) \sim \pi_\theta} \left[ r(x, y, y^*) \right] - \tau \text{KL}(\pi_\theta(x) || \pi_{\theta_i}(x)) \right]
+\max_{\theta} \mathbb{E}_{(x,y^*) \sim \mathcal{D}} \left[
+\mathbb{E}_{(y,z) \sim \pi_\theta} \left[ r(x, y, y^*) \right]
+- \tau \text{KL}\big(\pi_\theta(x) \,\|\, \pi_{\theta_i}(x)\big)
+\right]
 $$
 
-借鉴了 DPO 的无奖励偏好优化思想，不直接设计奖励函数，而是通过比较当前策略与参考策略的差异，间接地定义一个“伪奖励”，再用平方损失去逼近它。
-
-这里假设存在一个“理想策略”$\pi^*$（可以理解为人类偏好分布或专家策略），然后通过 DPO 的思路，把奖励函数 $r$ 与策略比值联系起来。具体地说，**奖励减去一个归一化常数 $\tau \log Z$，等于 $\tau$ 倍的理想策略与参考策略的对数比值**。这个推导基于“非参数假设”，意思是不显式建模奖励函数，而是让它隐含地由策略差异决定（类似 DPO 的核心思想）。最终目的是为了“解出 $r$”，即把奖励函数表达成策略的函数。
+在策略分布空间中，该 KL 正则化目标存在唯一的闭式最优策略：
 
 $$
-r(x, y, y^*) - \tau \log Z = \tau \log \frac{\pi^*(y, z|x)}{\pi_{\theta_i}(y, z|x)}
+\pi^*(y, z \mid x) = \frac{1}{Z} \pi_{\theta_i}(y, z \mid x) \exp\!\left(\frac{r(x, y, y^*)}{\tau}\right)
 $$
 
-因为直接优化原始目标可能困难，这里用了一个**平方误差损失**来近似优化。它的目标是让当前策略 $\pi_\theta$ 的输出，尽可能匹配“理想策略 $\pi^*$”所对应的奖励表达式。注意这里采样是从**参考策略 $\pi_{\theta_i}$** 中进行的，而不是当前策略 $\pi_\theta$ —— 这是为了稳定训练，避免自举（bootstrapping）带来的偏差。最终损失 $L(\theta)$ 是对所有样本和采样结果取期望后的平方误差。
+其中配分函数 $Z = \sum_{y', z'} \pi_{\theta_i}(y', z' \mid x)\exp\!\left(\frac{r(x, y', y^*)}{\tau}\right)$。两边取对数即得最优性条件：
 
 $$
-L(\theta) = \mathbb{E}_{(x,y^*) \sim \mathcal{D}} \left[ \mathbb{E}_{(y,z) \sim \pi_{\theta_i}} \left[ \left( r(x, y, y^*) - \tau \log Z - \tau \log \frac{\pi_\theta(y, z|x)}{\pi_{\theta_i}(y, z|x)} \right)^2 \right] \right]
+r(x, y, y^*) - \tau \log Z = \tau \log \frac{\pi^*(y, z \mid x)}{\pi_{\theta_i}(y, z \mid x)}
 $$
 
-最终用于更新模型参数 θ 的带正则化的基线策略梯度：
+在线镜像下降（OMD）同样无需价值网络与概率比裁剪，而是直接从当前策略 $\pi_{\theta_i}$ 采样 $(y, z)$，最小化如下平方残差代理损失使 $\pi_\theta$ 逼近 $\pi^*$：
 
 $$
-\frac{1}{k} \sum_{j=1}^{k} \left( \nabla_\theta \log \pi_\theta(y_j, z_j | x) \left( r(x, y_j, y^*) - \bar{r} \right) - \frac{\tau}{2} \nabla_\theta \left( \log \frac{\pi_\theta(y_j, z_j | x)}{\pi_{\theta_i}(y_j, z_j | x)} \right)^2 \right)
+L(\theta) = \mathbb{E}_{(x,y^*) \sim \mathcal{D}} \left[
+\mathbb{E}_{(y,z) \sim \pi_{\theta_i}} \left[
+\left( r(x, y, y^*) - \tau \log Z - \tau \log \frac{\pi_\theta(y, z \mid x)}{\pi_{\theta_i}(y, z \mid x)} \right)^2
+\right] \right]
 $$
 
-对每个采样得到的 $(y_j, z_j)$，计算其梯度贡献。梯度由两部分组成：1. 奖励驱动的策略改进；2. 正则化驱动的行为约束。最后取平均（$\frac{1}{k} \sum$），得到最终更新方向。
+工程中以 $k$ 条采样均分 $\bar{r}$ 近似不可直接求解的 $\tau \log Z$（充当去均值基线），沿负梯度方向 $-\frac{1}{2\tau}\nabla_\theta L(\theta)$ 更新，即得融合“去均值策略梯度 + 平方对数比约束”的更新量：
 
-**长度控制**
+$$
+\frac{1}{k} \sum_{j=1}^{k} \left(
+\nabla_\theta \log \pi_\theta(y_j, z_j \mid x) \left( r(x, y_j, y^*) - \bar{r} \right)
+- \frac{\tau}{2} \nabla_\theta \left( \log \frac{\pi_\theta(y_j, z_j \mid x)}{\pi_{\theta_i}(y_j, z_j \mid x)} \right)^2
+\right)
+$$
 
-Kimi 团队观察到一个“过度思考”现象，即模型响应的长度在 RL 训练期间显著增加。
-虽然这会带来更好的性能，但过长的推理过程在训练和推理时成本很高，而且过度思考通常不被人类所偏好。为了解决这个问题，他们引入了一个长度奖励来抑制 token 长度的快速增长，从而提高模型的 token 效率。
+该更新量结构直观：第一项沿组内去均值优势 $(r - \bar{r})$ 提升正确轨迹概率，第二项用平滑的平方对数比惩罚牵制策略不偏离上一轮 $\pi_{\theta_i}$，无需硬裁剪即可稳定收敛。
+
+**长度奖励控制“过度思考”**
+
+为遏制响应无限拉长带来的算力开销，Kimi 在组内引入不对称长度奖励：
 
 $$
 \text{len\_reward}(i) = \begin{cases}
     \lambda & \text{If } r(x, y_i, y^*) = 1 \\
     \min(0, \lambda) & \text{If } r(x, y_i, y^*) = 0
-\end{cases}\text{, where } \lambda = 0.5 - \frac{\text{len}(i) - \text{min\_len}}{\text{max\_len} - \text{min\_len}}.
+\end{cases}, \quad \lambda = 0.5 - \frac{\text{len}(i) - \text{min\_len}}{\text{max\_len} - \text{min\_len}}
 $$
 
-该长度惩罚机制鼓励模型在给出正确答案的同时，尽量生成简洁的响应。对于错误的答案，它绝不会给予任何正向的长度奖励，并且会对过长的错误答案施加额外的惩罚。
+答对时鼓励简洁（$\lambda \in [-0.5, 0.5]$）；答错时绝不给正向奖励并对过长错答额外扣分（若组内回复等长即 $\text{max\_len}=\text{min\_len}$，则置为 0）。该项按权重叠加到总奖励中，避免模型为省 token 而牺牲正确率。
 
-**额外细节**
+**横向对比：PPO vs GRPO vs Dr. GRPO vs Kimi k1.5 OMD**
 
-采样策略：
-- 为数据集分配难度标签，从易到难
-- 问题的采样比例与(1-success_rate)成正比，以避免重复已解决的问题
+| 算法 | 价值网络与优势估计 | KL 正则形式 | 偏差修正与核心特点 |
+| --- | --- | --- | --- |
+| **PPO** | 需独立 Value Model + GAE | 融入每 token 塑形奖励 $-\beta \cdot \text{KL}$ + 概率比裁剪 | 通用成熟，但显存近似翻倍、工程调参复杂 |
+| **GRPO** | 无价值网络；组内 z-score 优势 | 目标函数显式叠加逐 token Schulman $k_3$ KL 惩罚 | 轻量化契合 RLVR，但存在长度（$1/\lvert o_i \rvert$）与难度（$1/\text{std}$）偏差 |
+| **Dr. GRPO** | 无价值网络；组内去均值优势（去 $1/\text{std}$） | 原论文 RLVR 配方设 $\beta = 0$ 省去 KL 项（如需约束亦可兼容 $k_3$） | 同时移除逐序列长度归一化 $1/\lvert o_i \rvert$，修正“越错越长”与极端难度过加权 |
+| **Kimi k1.5 OMD** | 无价值网络；组内去均值基线（$r - \bar{r}$） | 平方对数比正则 $\frac{\tau}{2}\big(\log \frac{\pi_\theta}{\pi_{\theta_i}}\big)^2$ | 以在线镜像下降逼近闭式最优策略，配长度奖励抑过度思考 |
 
-奖励：
-- 对于代码——采用具有 ground truth 解的问题，生成新的测试用例
-- 对于数学——使用800k个样本来训练一个CoT奖励模型，用于答案等价性检查
+**采样、验证器与 Scaling 结果**
 
-**Scaling 结果**
-
-Kimi-k1.5 在性能上与“o1”大致相当，甚至可能更优:
-
-<div align="center">
-  <img src="./images/14-21-Kimi-k1.5与其他的方法的性能对比.png" alt="Kimi-k1.5的长思维链结果" width="800">
-  <p><em>图 23. Kimi-k1.5的长思维链结果</em></p>
-</div>
-
-其他有趣的结果：
+- **采样策略**：按难度标签由易到难推进，并以正比于 $1 - \text{success\_rate}$ 的概率优先采样未攻克难题。
+- **验证器增强**：代码题基于标准解合成新测试用例；数学题用 800k 样本训练 CoT 奖励模型校验答案等价性。
+- **实验验证**：Kimi k1.5 在推理与多模态基准上与 o1 持平或更优（图 23）；内部小尺寸 long-CoT 实验模型验证了准确率与响应长度随 RL 迭代同步攀升（图 24）；消融实验显示 OMD 在多项推理基准上持续领先离线迭代式的 ReST（图 25）。
 
 <div align="center">
-  <img src="./images/14-22-Kimi-k1.5模型在不同基准测试上的训练准确率和长度的变化.png" alt="Kimi-k1.5的长思维链结果" width="800">
-  <p><em>图 24. Kimi-k1.5的长思维链结果</em></p>
+  <img src="./images/14-21-Kimi-k1.5与其他的方法的性能对比.png" alt="Kimi-k1.5与其他模型的性能对比" width="800">
+  <p><em>图 23. Kimi-k1.5 与其他代表性推理及多模态模型的性能对比</em></p>
 </div>
 
-**消融实验**
+<div align="center">
+  <img src="./images/14-22-Kimi-k1.5模型在不同基准测试上的训练准确率和长度的变化.png" alt="Kimi-k1.5模型在不同基准测试上的训练准确率和长度的变化" width="800">
+  <p><em>图 24. Kimi-k1.5 模型在不同基准测试上的训练准确率和响应长度随迭代次数的变化</em></p>
+</div>
 
 <div align="center">
   <img src="./images/14-23-Kimi-k1.5和ReST用于策略梯度优化的比较.png" alt="Kimi-k1.5和ReST用于策略梯度优化的比较" width="800">
   <p><em>图 25. Kimi-k1.5和ReST用于策略梯度优化的比较</em></p>
 </div>
 
-> 注意，上述分数来自一个内部的 long-cot 模型，其模型尺寸远小于 k1.5 long-CoT 模型
+### 4.3 Qwen3：思考模式融合
 
-### 4.3 Qwen 3：思维模式融合
-
-Qwen3 家族最大型号的模型 Qwen3-235B-A22B 性能超过了 OpenAI-o1 和 Deepseek-R1，哪怕是 Qwen3-32B 也与 o1 性能相当。
+旗舰模型 `Qwen3-235B-A22B` 在九项主流基准上全面超越 OpenAI-o1 与 DeepSeek-R1，32B 稠密版 `Qwen3-32B` 也与 o1 相当（图 26）。
 
 <div align="center">
   <img src="./images/14-24-Qwen3和其他模型的性能比较.png" alt="Qwen3和其他模型的性能比较" width="800">
   <p><em>图 26. Qwen3和其他模型的性能比较</em></p>
 </div>
 
-Qwen3 的后训练流程精心设计了两个核心目标：
+**四阶段旗舰后训练与强到弱蒸馏**
+
+Qwen3 后训练围绕**思考控制**与**强到弱蒸馏**两大目标设计（图 27）：
+
+- **旗舰四阶段**：依次经历 ① Long-CoT 冷启动 → ② 推理 RL → ③ 思考模式融合 → ④ 通用 RL。
+- **轻量强到弱蒸馏（0.6B–30B）**：先用教师双模式输出做离线微调，再以学生自采样在线对齐教师 logits 分布，以极低算力复现双模式推理。
+
+在推理 RL 阶段，Qwen3 延续难度过滤（剔除无 CoT 即可答对的简单题与验证集近似题）与人工质量筛查，仅用 **3,995 条**高质量样本运行 GRPO 即可获得显著推理提升。
 
 <div align="center">
   <img src="./images/14-25-Qwen3系列模型的后训练管道.png" alt="Qwen3系列模型的后训练管道" width="800">
   <p><em>图 27. Qwen3系列模型的后训练管道</em></p>
 </div>
 
-- **思考控制**：这涉及两种不同模式的集成，即“非思考”模式和“思考”模式，使用户能够灵活选择模型是否进行推理，并通过指定思考过程的 token 预算来控制思考的深度
-- **强到弱蒸馏**：这旨在简化和优化轻量级模型的训练后流程。 通过利用大型模型的知识，大大降低了构建小型模型所需的计算成本和开发工作量。
+**思考模式融合与预算早停**
 
-**SFT + 推理强化学习**
+专用推理模型常在简单问答上“过度思考”浪费延迟。Qwen3 借由**思考模式融合**将推理深度的控制权交还给用户：
 
-我们现在都知道这个套路了，Qwen 也用了很多。
-
-- 按难度过滤（通过 best-of-n，例如 kimi）
-    - 移除模型在没有 CoT 的情况下就能正确回答的问题
-    - 移除与验证数据过于相似的内容
-- 手动过滤 CoT 的质量（猜测 vs 正确回答）
-- 使用 GRPO 在仅 3995 个示例上进行强化学习
-
-**Qwen 3 特有的新内容**
-
-思考模式融合——控制 CoT 的长度。
-
-1. 混合带标签的非思考和思考数据
+- **统一双模式模板（图 28）**：混训带 `/think`（填充思维链）与 `/no_think`（保留空 `<think></think>` 块）标签的数据，让单模型按需切换是否展开长推理。
 
 <div align="center">
   <img src="./images/14-26-思考模式融合阶段的SFT数据示例.png" alt="思考模式融合阶段的SFT数据示例" width="800">
   <p><em>图 28. 思考模式融合阶段的SFT数据示例</em></p>
 </div>
 
-2. 通过特殊字符串的早停
-
-思考模式融合的一个额外优势是，一旦模型学会以非思考和思考模式进行响应，它自然会发展出处理中间情况的能力——根据不完整的思考生成响应。 这种能力为实现模型思考过程的预算控制奠定了基础。 具体来说，当模型的思考长度达到用户定义的阈值时，我们手动停止思考过程并插入停止思考指令：“考虑到用户的时间有限，我必须直接根据思考给出解决方案。\n`</think>`.\n\n”。 插入此指令后，模型将根据其迄今为止积累的推理生成最终响应。 值得注意的是，这种能力并非显式训练，而是通过应用思考模式融合自然产生的。
-
-**测试时间扩展（Test time scaling，TTS）**
-
-这张图表展示了在不同基准测试（AIME'24, AIME'25, LiveCodeBench (v5), GPQA Diamond）上，两种模式（“思考模式”和“非思考模式”）下的模型性能（Pass@1）如何随“思考预算”（Thinking Budget，以K tokens为单位）的变化而变化。
+- **预算早停与测试时扩展（TTS）**：掌握双模式后，模型自然涌现基于不完整思考直接作答的能力。当思考 token 触及预算上限时，手动截断并插入早停提示“考虑到用户的时间有限，我必须直接根据思考给出解决方案。\n`</think>`.\n\n”即可直接输出最终解。图 29 表明，随思考预算从 1K 增至 32K tokens，各项基准 Pass@1 平滑攀升。
 
 <div align="center">
   <img src="./images/14-27-Qwen3-235B-A22B随thinking budget的性能表现.png" alt="Qwen3-235B-A22B随thinking budget的性能表现" width="800">
   <p><em>图 29. Qwen3-235B-A22B随thinking budget的性能表现</em></p>
 </div>
 
-**不同阶段的组成**
-
-下图展示了 Qwen3-32B 模型在不同后训练阶段（Post-training）的性能变化：
+**多阶段能力权衡（图 30）**
 
 <div align="center">
   <img src="./images/14-28-Qwen3-32B在不同阶段的性能.png" alt="Qwen3-32B在不同阶段的性能" width="800">
   <p><em>图 30. Qwen3-32B在不同阶段的性能</em></p>
 </div>
 
-需要注意的是，以通用为目的的 RLHF 对数学/STEM 能力会略有下降。
+> **实践启示**：在 `Qwen3-32B` 上，Stage 3（思考模式融合）与 Stage 4（通用 RL）大幅拉升了通用对话、指令遵循与工具调用能力，但思考模式下的数学与代码指标略有回落（如 AIME'24 从 83.8 降至 81.4）。这也呼应了第 2 节的讨论：人类偏好对齐与纯可验证正确性之间存在一定张力，工程落地需按场景权衡配比。
 
 ## 5 总结与测试题
 
 ### 5.1 课程总结
 
-Qwen 3 提出了 **Thinking Mode Fusion**，试图在一个模型中融合“思考”与“不思考”两种模式：
--   **训练**: 混合使用带 `<think>` 的数据和直接输出答案的数据。
--   **效果**: 用户可以通过 Prompt 控制模型是否进行长推理。
--   **测试时计算 (Test-time Compute)**: 可以在推理阶段通过截断 `<think>` 过程来动态调整计算量和性能的平衡。
+回顾全章，当答案可自动验真时，强化学习按“**动机转向 → 算法轻量化与去偏 → 工业界落地**”重塑了大模型推理：
+
+- **动机转向（RLHF → RLVR）**：用数学校验、代码单测等客观规则奖励替代昂贵易偏的人类偏好，让算力直接驱动任务正确性提升。
+- **算法轻量化与去偏（PPO → GRPO → Dr. GRPO / OMD）**：GRPO 用组内 z-score 卸下价值网络包袱；Dr. GRPO 移除 $1/|o_i|$ 与 $1/\text{std}$ 修正“越错越长”与难度偏差；Kimi k1.5 用在线镜像下降与长度奖励兼顾稳定与 token 效率。
+- **工业界落地**：从 DeepSeek-R1 的纯 RL 涌现、四阶段后训练与蒸馏，到小样本 SFT/RLVR（s1、LIMO、LIMR）的基座依赖对比，再到 Qwen3 将 `/think` 与空 `<think></think>` 的 `/no_think` 融合于单模型，实现预算可控的测试时扩展（TTS）。
 
 ### 5.2 测试题
 
-1.运用到大模型中，为什么我们改进之前的强化学习算法？
+1. 运用到大模型中，为什么我们要不断改进之前的强化学习算法（如从 PPO 演进到 GRPO 与 Dr. GRPO）？
 
 ## 参考资料
 
@@ -1081,46 +993,44 @@ Qwen 3 提出了 **Thinking Mode Fusion**，试图在一个模型中融合“思
 - [Implementation Matters in Deep Policy Gradients: A Case Study on PPO and TRPO](https://arxiv.org/abs/2005.12729)
 - [alpacafarm 中关于 PPO 的实现](https://github.com/tatsu-lab/alpaca_farm/blob/30717ddae735365de756ee2085191b491a71788d/src/alpaca_farm/rl/ppo_trainer.py)
 - [DeepSeekMath](https://arxiv.org/pdf/2402.03300)
-- [Deepseek-R1](https://arxiv.org/abs/2501.12948)
+- [DeepSeek-R1](https://arxiv.org/abs/2501.12948)
 - [nano-aha-moment](https://github.com/McGill-NLP/nano-aha-moment/blob/main/nano_r1_script.py)
-- [DeepSeek R1](https://arxiv.org/pdf/2501.12948)
 - [s1: Simple test-time scaling](https://arxiv.org/pdf/2501.19393)
 - [LIMO: Less is More for Reasoning](https://arxiv.org/pdf/2502.03387)
 - [LIMR](https://arxiv.org/abs/2502.11886)
 - [Less is More: Improving LLM Alignment via Preference Data Selection](https://arxiv.org/abs/2502.14560)
-- [DeepSeek R1](https://www.sympy.org/)
+- [SymPy](https://www.sympy.org/)
 
 ## 缩写速查表
 
-
 | 缩写 | 英文全称 | 中文名 | 主要作用 |
-|------|----------|--------|----------|
-| **RL** | Reinforcement Learning | 强化学习 | 通过环境反馈的奖励信号优化策略，使模型逐步学会采取能够获得更高回报的行为。 |
-| **RLHF** | Reinforcement Learning from Human Feedback | 基于人类反馈的强化学习 | 通过收集人类偏好数据训练奖励模型，再使用强化学习微调大模型，使模型输出更符合人类价值观和预期，是当前对齐技术的核心框架。 |
-| **RLVR** | Reinforcement Learning from Verifiable Rewards | 基于可验证奖励的强化学习 | 利用可自动验证的客观信号（如数学题答案正确性、代码执行结果）作为奖励，无需人工标注，有效提升模型在推理、数学等领域的准确性。 |
-| **LLM** | Large Language Model | 大语言模型 | 以海量文本训练、能够理解和生成自然语言的模型，也是本章强化学习训练的主要对象。 |
-| **LM** | Language Model | 语言模型 | 根据上下文对下一个 token 建模并生成序列的模型；本章中的 Policy LM 是正在被优化的策略模型。 |
-| **CoT** | Chain of Thought | 思维链 | 让模型显式生成中间推理步骤，有助于提升复杂数学、代码和逻辑任务的推理能力。 |
-| **SFT** | Supervised Fine-Tuning | 监督微调 | 使用带有目标答案或示范推理过程的数据对预训练模型进行有监督训练，常用于 RL 之前的冷启动。 |
-| **DPO** | Direct Preference Optimization | 直接偏好优化 | 绕过显式奖励模型和在线强化学习，直接利用偏好数据优化策略的对齐方法。 |
-| **RM** | Reward Model | 奖励模型 | 根据任务目标或人类偏好为模型输出打分，为策略优化提供奖励信号。 |
-| **VM** | Value Model | 价值模型 | 估计给定状态未来能够获得的回报，在 PPO 中用于计算优势函数。 |
-| **PPO** | Proximal Policy Optimization | 近端策略优化 | 通过裁剪概率比率限制参数更新幅度，兼顾训练稳定性和样本效率，是 RLHF 最常用的底层算法之一。 |
-| **TRPO** | Trust Region Policy Optimization | 信任域策略优化 | 通过约束策略更新的 KL 散度，确保每次更新处于“信任域”内；它是 PPO 的前身，理论上更稳定但计算开销较大。 |
-| **GRPO** | Group Relative Policy Optimization | 组相对策略优化 | DeepSeek 提出的 PPO 改进方法，无需单独的价值网络，在组内通过相对奖励标准化来降低方差，减少显存占用并加速大模型训练。 |
-| **GAE** | Generalized Advantage Estimation | 广义优势估计 | 使用多个时间步的时序差分误差估计优势函数，在偏差和方差之间取得平衡，降低策略梯度的方差。 |
-| **TD** | Temporal Difference | 时序差分 | 根据即时奖励和下一状态的价值估计更新当前价值，是 GAE 和许多价值函数方法的基础。 |
-| **KL** | Kullback–Leibler Divergence | KL 散度 / 相对熵 | 衡量两个概率分布的差异，在 PPO 和 RLHF 中常用于约束策略不要偏离参考模型太远。 |
-| **MSE** | Mean Squared Error | 均方误差 | 衡量预测值与目标值之间平方误差的损失函数，本章用于训练价值模型。 |
-| **PRM** | Process Reward Model | 过程奖励模型 | 对中间推理步骤而非只有最终答案进行评分，为模型提供更细粒度的过程监督。 |
-| **MCTS** | Monte Carlo Tree Search | 蒙特卡洛树搜索 | 通过反复模拟和扩展候选路径搜索解空间，曾被探索用于增强推理模型的测试时计算。 |
-| **RFT** | Reinforcement Fine-Tuning | 强化微调 | 根据任务奖励对模型进行强化微调；本章中通常指只奖励最终答案是否正确的基础方法。 |
-| **PS** | Process Supervision | 过程监督 | 对解题过程或中间步骤提供监督信号，而不只评价最终答案。 |
-| **OS** | Online Sampling | 在线采样 | 在训练过程中动态采样并更新数据；本章的 GRPO+OS 指标准的在线采样设置。 |
-| **RMSD** | Root Mean Square Deviation | 均方根偏差 | 衡量预测蛋白质结构与真实结构之间差异的指标，用于说明 AlphaFold 中的可验证目标。 |
-| **TTS** | Test-Time Scaling | 测试时扩展 | 在推理阶段增加或调整计算预算（例如思考 token 数），以换取更高的任务性能。 |
-| **GSM8K** | Grade School Math 8K | 小学数学应用题数据集 | 包含约 8.5K 道小学数学文字题，常用于评估模型的数学推理能力。 |
-| **MATH** | MATH benchmark | 数学推理基准 | 覆盖高中竞赛数学等多种难度的数学题，用于评估更复杂的数学推理能力。 |
-| **AIME** | American Invitational Mathematics Examination | 美国数学邀请赛 | 高难度数学竞赛评测，常用于衡量推理模型的数学能力。 |
-| **GPQA** | Graduate-Level Google-Proof Q&A | 研究生水平问答基准 | 需要专业知识和深度推理的问答评测，题目设计为不易通过简单检索解决。 |
-
+| --- | --- | --- | --- |
+| **RL** | Reinforcement Learning | 强化学习 | 借环境奖励优化策略以最大化期望回报 |
+| **RLHF** | Reinforcement Learning from Human Feedback | 基于人类反馈的强化学习 | 用人类偏好与奖励模型对齐大模型行为 |
+| **RLVR** | Reinforcement Learning from Verifiable Rewards | 基于可验证奖励的强化学习 | 用客观可自动验真信号驱动推理模型训练 |
+| **LLM** | Large Language Model | 大语言模型 | 海量文本预训练的通用语言模型 |
+| **LM** | Language Model | 语言模型 | 建模条件 token 概率的序列生成模型 |
+| **CoT** | Chain of Thought | 思维链 | 显式展开中间推理步骤以提升复杂任务表现 |
+| **SFT** | Supervised Fine-Tuning | 监督微调 | 用示范数据有监督微调，常作 RL 冷启动 |
+| **DPO** | Direct Preference Optimization | 直接偏好优化 | 绕过显式 RM，直接用成对偏好离线优化策略 |
+| **RM** | Reward Model | 奖励模型 | 为模型输出打分以提供强化学习奖励信号 |
+| **VM** | Value Model | 价值模型 | 估计状态未来期望回报，用于 PPO 优势计算 |
+| **PPO** | Proximal Policy Optimization | 近端策略优化 | 以概率比裁剪限制更新步长的在线 RL 算法 |
+| **TRPO** | Trust Region Policy Optimization | 信任域策略优化 | 用 KL 硬约束保障单调改进的二阶策略优化 |
+| **GRPO** | Group Relative Policy Optimization | 组相对策略优化 | 去掉价值网络、用组内 z-score 估计优势的 PPO 变体 |
+| **Dr. GRPO** | GRPO Done Right | 去偏组相对策略优化 | 移除长度与标准差归一化以消除 GRPO 偏差的改进版 |
+| **OMD** | Online Mirror Descent | 在线镜像下降 | 逼近 KL 正则闭式最优策略的在线更新方法（Kimi k1.5） |
+| **GAE** | Generalized Advantage Estimation | 广义优势估计 | 加权多步 TD 误差以权衡优势估计的偏差与方差 |
+| **TD** | Temporal Difference | 时序差分 | 用即时奖励与下步价值估计更新当前价值预测 |
+| **KL** | Kullback–Leibler Divergence | KL 散度 / 相对熵 | 衡量策略分布差异，约束新策略不偏离参考模型 |
+| **MSE** | Mean Squared Error | 均方误差 | 回归损失函数，本章用于训练价值模型 |
+| **PRM** | Process Reward Model | 过程奖励模型 | 对中间推理步骤而非仅对最终结果打分 |
+| **MCTS** | Monte Carlo Tree Search | 蒙特卡洛树搜索 | 通过树扩展与模拟搜索解空间的决策算法 |
+| **RFT** | Rejection Sampling Fine-Tuning | 拒绝采样微调 | 采样并滤除错答后，对正确答案做监督微调 |
+| **PS** | Process Supervision | 过程监督 | 对中间解题步骤施加监督信号 |
+| **OS** | Outcome Supervision | 结果监督 | 仅依据最终答案对错提供奖励信号 |
+| **TTS** | Test-Time Scaling | 测试时扩展 | 推理期动态调节思考 token 预算换取更高精度 |
+| **GSM8K** | Grade School Math 8K | 小学数学应用题集 | 约 8.5K 道小学应用题，评估基础数学推理 |
+| **MATH** | MATH benchmark | 数学竞赛基准 | 涵盖高中竞赛难度的数学推理评测集 |
+| **AIME** | American Invitational Mathematics Examination | 美国数学邀请赛 | 高难度数学竞赛题，常用于评测强推理模型 |
+| **GPQA** | Graduate-Level Google-Proof Q&A | 研究生水平问答基准 | 难以简单检索的高难度专业科学推理评测 |
